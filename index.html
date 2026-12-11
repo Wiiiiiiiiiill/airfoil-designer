@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Airfoil designer (read-only)</title>
-<meta name="claude:search" content="A read-only airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
+<title>Airfoil designer (web version)</title>
+<meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
 <link rel="icon" href="data:,">
 <style>
   :root {
@@ -159,6 +159,7 @@
   @keyframes pulse { 50% { opacity: .3; } }
   .staticnote summary { cursor: pointer; }
   .staticnote details[open] summary { margin-bottom: 4px; }
+  .staticnote p { margin: 6px 0 0; }
 
   @media (max-height: 520px) and (min-width: 601px) {
     header { position: static; padding: 8px 16px; gap: 8px 14px; }
@@ -180,7 +181,8 @@
     main { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 10px 8px 64px; }
     .left { display: contents; }
     .banner, .staticnote, .tablecard { grid-column: 1 / -1; }
-    .banner, .staticnote { order: 0; }
+    .banner { order: 0; }
+    .staticnote { order: 4; }
     .designcard { order: 1; }
     .plotcard { order: 2; }
     .tablecard { order: 3; }
@@ -230,7 +232,7 @@
       <svg id="preview" viewBox="0 0 360 120" width="100%"></svg>
       <div class="row">
         <button class="primary" id="evaluate">Estimate lift and drag</button>
-        <button id="browserRun" hidden title="Run the 5 models on this section's mesh here, in your browser, and compare with the precomputed answer">Run it in your browser</button>
+        <button id="browserRun" hidden title="Run the 5 models on this section's mesh here, in your browser, and compare with the saved answer">Run it in your browser</button>
         <span class="sub" id="evalHint"></span>
       </div>
       <div id="browserBox" hidden></div>
@@ -240,15 +242,18 @@
         <div class="warnline" id="rangeWarn"></div>
         <div id="resultBox"></div>
         <h3>Optimise lift/drag ratio</h3>
-        <div class="sub" id="optIntro">Compass search on the three NACA parameters, inside AirfRANS's training ranges, starting
-          from the best trusted design at these conditions (or NACA 2412). A design the trust check flags is never
-          accepted as an improvement.</div>
+        <div class="sub" id="optIntro">Steepest ascent with the surrogate's own gradient. At each step the 5 models are
+          differentiated, as an adjoint solver would be, to get how L/D changes with camber, camber position and thickness
+          (the mesh morphed with the wall); the optimiser steps that way and halves the step when the new design is not
+          better, or the trust check flags it. It starts from the best trusted design at these conditions (or NACA 2412),
+          inside AirfRANS's training ranges.</div>
         <div class="row" style="margin-top:10px">
           Budget <input id="budget" type="number" min="5" max="200" step="5" value="30" style="width:64px"> new designs
           <span class="sub" id="eta"></span>
         </div>
         <div class="row" style="margin-top:10px">
           <button class="primary" id="optimise">Optimise lift/drag ratio</button>
+          <button id="optBrowser" hidden title="The same search, with every step computed by the 5 models here, in your browser, instead of read from the saved answers">Run it in your browser</button>
           <button id="stop">Stop</button>
         </div>
         <div class="progress"><div id="bar"></div></div>
@@ -380,8 +385,8 @@
 
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span></footer>
 
-<script src="gnn.js"></script>
-<script src="static.js"></script>
+<script src="gnn.js?v=8518b079af"></script>
+<script src="static.js?v=8518b079af"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -650,7 +655,7 @@ function renderPlot() {
   const path = S.designs.filter(d => here(d) && d.accepted_run && d.accepted_run === S.optimiser.run).sort((a, b) => a.id - b.id);
   if (path.length > 1) svg.append(el('polyline', { points: path.map(d => `${X(d.cd_counts)},${Y(d.cl)}`).join(' '),
     fill: 'none', stroke: '#2a6fdb', 'stroke-width': 1.2, 'stroke-opacity': .55 }));
-  // read-only version: every precomputed design at this angle, small, under everything else
+  // web version: every precomputed design at this angle, small, under everything else
   for (const r of gridPts) {
     const node = el('circle', { cx: X(r.cd_counts), cy: Y(r.cl), r: 2.6, fill: r.flag ? '#ffffff' : '#c9c7bf',
       stroke: r.flag ? '#e0a19e' : '#a8a69f', 'stroke-width': 0.8, cursor: 'pointer' });
@@ -782,6 +787,7 @@ function renderTable() {
       case 'le_risk': return S.calibration.state === 'done' ? near(v, S.calibration.physics_threshold) : v.toFixed(2);
       case 'flag': return trustBadges(d);
       case 'cfd_v': return cfdBadge(d);
+      case 'source': return escapeHtml(v) + (d.computed === 'browser' ? ', in your browser' : '');
       default: return escapeHtml(v);
     }
   };
@@ -1275,7 +1281,7 @@ async function pickGrid(rec) {
     if (d) select(d.id); else renderAll();
   } catch (e) { say(e.message); }
 }
-// Read-only site: run the 5 models on the selected section's saved mesh, in this browser, and compare
+// Web version: run the 5 models on the selected section's saved mesh, in this browser, and compare
 let browserBusy = false;
 async function browserRun() {
   if (browserBusy) return;
@@ -1283,6 +1289,7 @@ async function browserRun() {
   const box = $('#browserBox');
   box.hidden = false;
   if (!rec) { box.textContent = 'This section was not precomputed, so it has no saved mesh.'; return; }
+  if (S.optimiser.running) { box.textContent = 'The optimiser is running: try again when it has finished.'; return; }
   browserBusy = true; $('#browserRun').disabled = true;
   try { await api('/api/evaluate', { m: rec.m, p: rec.p, t: rec.t }); } catch (e) { /* the run below still works */ }
   box.innerHTML = `<b>${escapeHtml(rec.naca)} in your browser</b><div class="progress"><div id="brBar"></div></div><div class="sub" id="brMsg"></div>`;
@@ -1290,21 +1297,26 @@ async function browserRun() {
     const res = await STATIC.runInBrowser(rec, (frac, msg) => {
       $('#brBar').style.width = `${(100 * frac).toFixed(1)}%`; $('#brMsg').textContent = msg;
     });
+    STATIC.markBrowser(rec.m, rec.p, rec.t, res);
     const dCl = Math.abs(res.cl - rec.cl), dCd = Math.abs(res.cd - rec.cd) * 1e4;
-    const same = dCl < 5e-4 && dCd < 0.05;
+    const same = dCl < 5e-4 && dCd < 0.05 && res.flags.join() === (rec.flags || []).join();
     const row = (k, a, b) => `<tr><td class="l">${k}</td><td>${a}</td><td>${b}</td></tr>`;
     const dis = r => (r == null ? '–' : `${r.toFixed(1)}× usual`);
+    const sep = d => (d.le_risk == null ? '–' : `${(+d.le_risk).toFixed(2)}, ${d.le_risk_side}`);
+    const trust = d => (d.flag ? `flagged: ${(d.flags || []).map(f => ({ disagreement: 'models disagree', separation: 'separation', range: 'out of range' }[f] || f)).join(', ')}` : 'trusted');
     box.innerHTML = `<b>${escapeHtml(rec.naca)}: the 5 models ran in your browser</b>
-      <div class="sub">${res.seconds.toFixed(1)} s on ${res.workers} thread${res.workers === 1 ? '' : 's'}: 5 models × 4 graphs of
-        24,000 of the section's ${res.nodes.toLocaleString('en')} mesh nodes, no server involved.</div>
-      <table class="mini wide"><tr><th class="l"></th><th>Browser</th><th>Precomputed</th></tr>
+      <div class="sub">${res.seconds.toFixed(1)} s on ${res.workers} thread${res.workers === 1 ? '' : 's'}${res.cached ? ', earlier in this visit' : ''}:
+        5 models × 4 graphs of 24,000 of the section's ${res.nodes.toLocaleString('en')} mesh nodes, then the trust check, no server involved.</div>
+      <table class="mini wide"><tr><th class="l"></th><th>Browser</th><th>Saved</th></tr>
         ${row('Cl', res.cl.toFixed(4), rec.cl.toFixed(4))}
         ${row('Cd, counts', (1e4 * res.cd).toFixed(2), (1e4 * rec.cd).toFixed(2))}
         ${row('L/D', res.ld.toFixed(1), rec.ld.toFixed(1))}
         ${row('Models disagree', dis(res.disagreement), dis(rec.disagreement))}
+        ${row('Separation risk (Stratford)', sep(res), sep(rec))}
+        ${row('Trust check', trust(res), trust(rec))}
         ${row('Lowest Cp', res.cp_min.toFixed(2), rec.cp_min != null ? rec.cp_min.toFixed(2) : '–')}</table>
       <div class="${same ? 'match' : 'nomatch'}" style="margin-top:6px">${same
-        ? 'Same answer: the precomputed numbers are this model run on this mesh.'
+        ? 'Same answer: the saved numbers are this model run on this mesh.'
         : `They differ by ${dCl.toFixed(4)} in Cl and ${dCd.toFixed(2)} drag counts.`}</div>`;
   } catch (e) {
     box.innerHTML = `<span class="err">Could not run the model here: ${escapeHtml(e.message)}.</span>`;
@@ -1330,11 +1342,22 @@ function staticSetup() {
   }
   const note = document.createElement('div');
   note.className = 'staticnote';
-  note.innerHTML = `<details${window.matchMedia('(min-width: 1100px) and (min-height: 700px)').matches ? ' open' : ''}><summary><b>Read-only version:</b> answers computed in advance, nothing runs on a server.</summary>
-    The GNN surrogate's answers were computed in advance for ${g.designs.length} NACA 4-digit
-    sections (camber ${A.m[0]}–${A.m[A.m.length - 1]}%, camber position ${A.p[0]}–${A.p[A.p.length - 1]} tenths, thickness
-    ${A.t.join(', ')}%) at ${reText} and α ${g.aoas.join(', ')}°. A design snaps to the nearest one; the
-    optimiser searches the same grid. The CFD checks and CFD runs shown are real. ` +
+  const live = STATIC.canRunModel(), gr = g.graphs;
+  const sections = `${g.designs.length} NACA 4-digit sections (camber ${A.m[0]}–${A.m[A.m.length - 1]}%, camber position
+    ${A.p[0]}–${A.p[A.p.length - 1]} tenths, thickness ${A.t.join(', ')}%) at ${reText} and α ${g.aoas.join(', ')}°`;
+  const fixedGraphs = gr ? `${gr.count} graphs of ${gr.nodes.toLocaleString('en')} mesh nodes` : '';
+  note.innerHTML = `<details open><summary><b>About this web version:</b> ` +
+    (live ? 'the meshes were made in advance, and the surrogate can run in your browser. Nothing runs on a server.'
+      : 'the surrogate\'s answers were computed in advance. Nothing runs on a server.') + `</summary><p>` +
+    (live ? `Making a CFD mesh needs the full app's tools, which a browser cannot run, so the meshes of ${sections} were made
+    in advance on a Mac${gr ? ` and saved as ${fixedGraphs} each` : ''}. The answers of the 5 models on those graphs were saved
+    too, so a design shows up at once. <b>Run it in your browser</b>, under the profile, runs the 5 models again on the
+    section's saved mesh, on your device, with the trust check, and compares with the saved answer. The optimiser steps along
+    the surrogate's gradient, which your browser computes by differentiating the 5 models; its own Run it in your browser
+    button computes the designs here too.`
+      : `The GNN surrogate's answers were computed in advance for ${sections}.`) +
+    ` A design snaps to the nearest section on the grid; the optimiser searches the same grid. The CFD checks and CFD runs shown are real.` +
+    (gr ? ` The desktop app uses every node of the mesh rather than ${fixedGraphs}, so its numbers can differ slightly.` : '') + '</p><p>' +
     (one ? `Here most sections keep attached flow, but thick or strongly cambered ones start to separate at the trailing edge` +
     (g.train_near ? `. The model learned from ${g.train_total ? g.train_total + ' ' : ''}CFD runs spread over all angles and Reynolds numbers, ` +
       `${g.train_near[String(g.aoas[0])]} of them within 2° and 0.5 million of this point` : '') +
@@ -1342,16 +1365,18 @@ function staticSetup() {
       : g.aoas.some(a => a >= 12) ? 'At 12° and 15° the flow starts to separate at the trailing edge.' : '') +
     ` <b>Separation study</b> in the CFD-runs menu of the lift-against-drag plot brings up the
     targeted CFD runs at about −4°, where the flow separates on the lower surface and some runs never settle: a regime this model
-    was not trained on.` +
-    (g.graphs ? ` Each model here sees ${g.graphs.count} fixed graphs of ${g.graphs.nodes.toLocaleString('en')} mesh nodes per design;
-    the desktop app uses every node, so its numbers can differ slightly.` : '') + '</details>';
-  $('main').prepend(note);
-  if (STATIC.canRunModel()) {
+    was not trained on.</p></details>`;
+  $('main').append(note);       // at the bottom: the page opens on the designer itself
+  if (live) {
     $('#browserRun').hidden = false;
     $('#browserRun').onclick = browserRun;
   }
   const opt = $('#optIntro');
-  if (opt) opt.textContent += ' Here it steps through the precomputed grid.';
+  if (opt) opt.textContent += live ? ' Here its steps land on the precomputed grid, and your browser computes each gradient: forward-mode'
+    + ' differentiation of the 5 models, about 4 times the work of one design, so from tens of seconds to a few minutes a step.'
+    + ' Optimise reads the designs from the saved answers; Run it in your browser computes them here too, then checks that the'
+    + ' search takes the same path with the saved answers.' : ' Here it needs the model files, which this copy of the site does not have.';
+  if (live) $('#optBrowser').hidden = false; else $('#optimise').disabled = true;
   const csvLink = document.querySelector('a[href="/api/designs.csv"]');
   csvLink.querySelector('button').textContent = 'Copy table as CSV';
   csvLink.addEventListener('click', ev => { ev.preventDefault(); STATIC.csv(); });
@@ -1435,7 +1460,7 @@ function cfdBox(d) {
   const dur = mock ? 'about half a minute, mock' : `about ${cfdMinutes(d)} min`;
   if ((!c.state || c.state === 'cancelled') && window.STATIC)
     return `<div class="cfdbox"><span class="sub">Not checked in CFD. CFD checks need the full app with OpenFOAM;
-      this read-only version shows the checks already done (see the CFD checks tab).</span></div>`;
+      this web version shows the checks already done (see the CFD checks tab).</span></div>`;
   if (!c.state || c.state === 'cancelled')
     return `<div class="cfdbox"><div class="row"><button id="cfdQueue">Check it in CFD</button>
       <span class="sub">${dur}; runs in the background, one design at a time</span></div></div>`;
@@ -1483,14 +1508,14 @@ function wireCfdBox(d) {
   };
 }
 
-// Every flagged design with no CFD check yet, on the read-only site's grid or in your table: the to-do list
+// Every flagged design with no CFD check yet, on the web version's grid or in your table: the to-do list
 // for CFD. Queuing scores a grid design here first (the grid has its own table), then adds it to the queue.
 function renderFlagged() {
   const F = S.flagged, q = S.flagq || {}, isStatic = S.cfd.kind === 'static';
   $('#flagQueueRow').style.display = isStatic || !F ? 'none' : '';
   if (!F) { $('#flagSummary').textContent = ''; $('#flagList').innerHTML = ''; return; }
   const sc = F.site_conditions, at = sc ? ` at Re ${+(sc.re / 1e6).toFixed(2)} million, α ${sc.aoas.join(', ')}°` : '';
-  const site = F.site_total ? `${F.site} of them on the read-only site's grid${at} (${F.site_total} flagged there in all)` : '';
+  const site = F.site_total ? `${F.site} of them on the web version's grid${at} (${F.site_total} flagged there in all)` : '';
   $('#flagSummary').innerHTML = isStatic
     ? `Of the ${F.site_total} designs on this site that the trust check flags, ${F.site_total - F.count} ${F.site_total - F.count === 1 ? 'has' : 'have'}
        been checked in CFD so far. ${F.count ? 'Still to check, strongest flags first:' : ''}`
@@ -1594,7 +1619,7 @@ function renderCfd() {
   $('#retrainBox').innerHTML = S.cfd.retrain ? `<pre class="cmd">${escapeHtml(S.cfd.retrain)}</pre>
     <div class="sub">Trains a new 5-model ensemble with these cases added (as long as your earlier ensembles took), calibrates its
     trust check on the validation cases, then opens the designer on it. Your current ensemble is not changed.</div>` : '';
-  $('#cfdWhere').textContent = S.cfd.kind === 'static' ? 'Read-only version: these are the CFD checks done with the full app (OpenFOAM, about 80 minutes each).'
+  $('#cfdWhere').textContent = S.cfd.kind === 'static' ? 'Web version: these are the CFD checks done with the full app (OpenFOAM, about 80 minutes each).'
     : S.cfd.kind === 'mock' ? 'Mock mode: the "CFD" is made up from the mock model, to try the loop.'
     : `The app runs CFD in ${S.cfd.workdir}. Finished cases in ${S.cfd.user_cases} that match a design are imported too (that folder is only read).`;
   $('#cfdMsg').textContent = S.cfd.message || '';
@@ -1622,15 +1647,22 @@ function renderStatus() {
   $('#dot').className = 'dot' + (busy || st.busy ? ' busy' : '');
   $('#statusText').textContent = st.text + (busy ? ` (${Math.round(st.elapsed)} s)` : '');
   $('#evaluate').disabled = !b.ready || busy;
-  $('#optimise').disabled = !b.ready || busy;
+  const brBusy = window.STATIC && STATIC.browserBusy && STATIC.browserBusy();
+  $('#optimise').disabled = !b.ready || busy || brBusy || (b.kind === 'static' && !STATIC.canRunModel());
+  $('#optBrowser').disabled = !b.ready || busy || brBusy;
+  if (!$('#browserRun').hidden) $('#browserRun').disabled = !!(o.running || brBusy);
   $('#stop').disabled = !o.running;
   $('#applyCond').disabled = busy;
   $('#evalHint').textContent = !b.ready ? '' : st.evaluating && !o.running && !S.sensitivity.running ? 'Running…' : '';
-  $('#bar').style.width = o.budget ? `${Math.min(100, 100 * o.evals / o.budget)}%` : '0';
-  $('#optMsg').textContent = o.message ? `${o.running ? `${o.evals} of ${o.budget} new designs. ` : ''}${o.message}` : '';
-  const times = S.designs.filter(d => !d.error && d.seconds).slice(-8).map(d => d.seconds);
+  const inBrowser = o.running && b.kind === 'static' && o.phase;
+  $('#bar').style.width = inBrowser ? `${(100 * (o.frac || 0)).toFixed(1)}%` : o.budget ? `${Math.min(100, 100 * o.evals / o.budget)}%` : '0';
+  $('#optMsg').innerHTML = !o.message ? '' : (inBrowser
+    ? `<b>In your browser: ${escapeHtml(o.phase)}, ${Math.round(100 * (o.frac || 0))}%</b> (${Math.round(Date.now() / 1000 - o.started / 1000)} s so far, ${o.evals} design${o.evals === 1 ? '' : 's'}).<br>`
+    : o.running ? `${o.evals} of ${o.budget} new designs. ` : '') + escapeHtml(o.message);
+  const times = S.designs.filter(d => !d.error && d.seconds && (b.kind !== 'static' || d.computed === 'browser')).slice(-8).map(d => d.seconds);
   const avg = times.length ? times.reduce((a, b) => a + b) / times.length : null;
-  $('#eta').textContent = avg ? `≈ ${Math.max(1, Math.round(avg * (+$('#budget').value) / 60))} min at ${avg.toFixed(0)} s per design` : '';
+  $('#eta').textContent = !avg ? '' : b.kind === 'static' ? `in your browser, about ${avg.toFixed(0)} s per design here`
+    : `≈ ${Math.max(1, Math.round(avg * (+$('#budget').value) / 60))} min at ${avg.toFixed(0)} s per design`;
   if (!condTouched) { $('#re').value = (S.settings.re / 1e6).toFixed(2); $('#aoa').value = S.settings.aoa; }
 }
 function renderAll() {
@@ -1643,6 +1675,9 @@ $('#evaluate').onclick = async () => {
 let pendingSelect = null;
 $('#optimise').onclick = async () => {
   try { await api('/api/optimise', { budget: +$('#budget').value }); } catch (e) { say(e.message); }
+};
+$('#optBrowser').onclick = async () => {
+  try { await api('/api/optimise', { budget: +$('#budget').value, live: true }); } catch (e) { say(e.message); }
 };
 $('#stop').onclick = () => api('/api/stop', {}).catch(e => say(e.message));
 $('#dismiss').onclick = () => api('/api/dismiss', {}).catch(() => {});

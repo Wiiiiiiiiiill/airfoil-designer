@@ -1,10 +1,12 @@
-// Read-only version of the airfoil designer. The page is the app's own; this script, loaded first,
+// Web version of the airfoil designer. The page is the app's own; this script, loaded first,
 // answers the requests it would send to the designer's server, from files exported in advance
 // (data/): a grid of designs scored by the surrogate, the designs checked in CFD, and the CFD runs
-// behind the model. Nothing runs on a server, and nothing a visitor does leaves their browser.
+// behind the model. With model/ and graphs/ it can also run the surrogate itself (gnn.js, in Web
+// Workers) on a section's saved mesh. Nothing runs on a server, and nothing a visitor does leaves their browser.
 (function () {
   'use strict';
   window.STATIC = {};
+  const VERSION = ((document.currentScript && document.currentScript.src) || '').split('?')[1] || '';   // ?v=... of this build
   const realFetch = window.fetch.bind(window);
   const D = {};                                   // exported data
   const cache = {};                               // lazily loaded files
@@ -64,58 +66,141 @@
   }
 
   // ---------------------------------------------------------------- the optimiser, over the grid
-  async function optimise(budget) {
-    const o = st.optimiser, A = D.grid.axes, a = st.settings.aoa;
-    Object.assign(o, { running: true, evals: 0, budget, stop: false, message: 'Starting', start_id: null, best_id: null, run: o.run + 1 });
+  // Steepest ascent of L/D with the surrogate's own gradient (forward-mode differentiation through the 5 models,
+  // gnn.js forwardT), in grid steps. From x, the ray along the gradient (in units of grid spacing) passes nearest
+  // to a few grid sections within the step length; they are tried from the furthest to the nearest, and the search
+  // moves to the first that is trusted and better, then lengthens the next step. If none is, it has converged:
+  // no section along the gradient beats x. score(ix) gives a design (null off the grid), gradAt(design) its gradient.
+  const SPACING = () => { const A = D.grid.axes, sp = v => (v.length > 1 ? (v[v.length - 1] - v[0]) / (v.length - 1) : 1); return [sp(A.m), sp(A.p), sp(A.t)]; };
+  async function ascend(ix, score, gradAt, budget, o, say) {
+    const A = D.grid.axes, axes = [A.m, A.p, A.t], feasible = d => d && !d.flag && d.ld != null;
+    const counted = new Set(), path = [], steps = [];
+    const visit = async c => { const d = await score(c); if (d) counted.add(d.key); return d; };
+    let best = await visit(ix);
+    if (!feasible(best)) return { best, path, steps, evals: counted.size, status: 'start flagged' };
+    path.push(best.naca);
+    let reach = 1.5, status = 'converged';
+    const stopped = () => o && o.stop;
+    outer: while (counted.size < budget && !stopped()) {
+      const g = await gradAt(best);
+      if (stopped()) break;
+      const sp = SPACING();
+      const gi = g.dld.map((v, k) => v * sp[k]);                // per grid step
+      if (A.m[ix[0]] === 0) gi[1] = 0;                          // no camber: its position does nothing
+      gi.forEach((v, k) => { if ((ix[k] === 0 && v < 0) || (ix[k] === axes[k].length - 1 && v > 0)) gi[k] = 0; });
+      const norm = Math.hypot(...gi);
+      steps.push({ at: best.naca, ld: best.ld, grad: g.dld });
+      if (norm < 1e-9) { status = 'stationary'; break; }
+      const dir = gi.map(v => v / norm);
+      // the sections the ray passes nearest, furthest first, each with the step length that reaches it
+      const cands = [], seenC = new Set([ix.join()]);
+      for (let s = reach; s > 0; s -= 0.01) {
+        const c = ix.map((v, k) => Math.min(axes[k].length - 1, Math.max(0, Math.round(v + s * dir[k]))));
+        if (!seenC.has(c.join())) { seenC.add(c.join()); cands.push({ c, s }); }
+      }
+      let moved = false;
+      for (const { c, s } of cands) {
+        if (counted.size >= budget || stopped()) { status = stopped() ? 'stopped' : 'budget'; break outer; }
+        if (say) say(best, c, g, s);
+        const d = await visit(c);
+        if (feasible(d) && d.ld > best.ld + 1e-6) {
+          ix = c; best = d; path.push(d.naca); moved = true;
+          reach = Math.min(3, Math.max(1.5, 1.5 * s));
+          if (o) { d.accepted_run = o.run; o.best_id = d.id; }
+          break;
+        }
+      }
+      if (!moved) { status = 'converged'; break; }
+      status = 'budget';
+    }
+    if (stopped()) status = 'stopped';
+    return { best, path, steps, evals: counted.size, status };
+  }
+  const gridIndex = d => { const A = D.grid.axes; return [A.m.indexOf(nearest(A.m, d.m)), A.p.indexOf(nearest(A.p, d.m === 0 ? 4 : d.p)), A.t.indexOf(nearest(A.t, d.t))]; };
+  const gridAt = (ix, a) => { const A = D.grid.axes; return D.byKey.get(keyOf(a, A.m[ix[0]], A.m[ix[0]] === 0 ? 0 : A.p[ix[1]], A.t[ix[2]])); };
+  const mmss = sec => (sec < 60 ? `${Math.round(sec)} s` : `${Math.floor(sec / 60)} min ${String(Math.round(sec % 60)).padStart(2, '0')} s`);
+  const fmtGrad = g => `${g[0] >= 0 ? '+' : '−'}${Math.abs(g[0]).toFixed(2)} per % camber, ${g[1] >= 0 ? '+' : '−'}${Math.abs(g[1]).toFixed(2)} per tenth of position, ` +
+    `${g[2] >= 0 ? '+' : '−'}${Math.abs(g[2]).toFixed(2)} per % thickness`;
+
+  async function optimise(budget, live) {
+    const o = st.optimiser, a = st.settings.aoa;
+    Object.assign(o, { running: true, evals: 0, budget, stop: false, message: 'Starting', start_id: null, best_id: null,
+                       run: o.run + 1, live: !!live, frac: 0, started: Date.now(), reused: 0, finished: 0, phase: '', grad: null });
     bump();
     const feasible = d => d && !d.flag && d.ld != null;
-    const idx = d => [A.m.indexOf(nearest(A.m, d.m)), A.p.indexOf(nearest(A.p, d.m === 0 ? 4 : d.p)), A.t.indexOf(nearest(A.t, d.t))];
-    const at = ix => D.byKey.get(keyOf(a, A.m[ix[0]], ix[0] === 0 || A.m[ix[0]] === 0 ? 0 : A.p[ix[1]], A.t[ix[2]]));
+    const here = st.designs.filter(d => d._src.kind === 'grid' && d.aoa === a && feasible(d));
+    const start = gridIndex(here.length ? here.reduce((b, d) => (d.ld > b.ld ? d : b)) : { m: 2, p: 4, t: 12 });
+    const seen = new Set();
     const score = async ix => {
-      const rec = at(ix);
+      const rec = gridAt(ix, a);
       if (!rec) return null;
+      if (!seen.has(rec.key)) { seen.add(rec.key); o.evals = seen.size; }
       const [d, isNew] = addDesign(rec, 'optimiser');
-      if (isNew) o.evals += 1;
-      await sleep(isNew ? 350 : 60);                       // paced, so the search can be watched
+      if (o.start_id == null) o.start_id = d.id;
+      if (!live) { await sleep(isNew ? 350 : 60); return d; }          // paced, so the search can be watched
+      o.phase = `computing ${rec.naca}`; o.frac = 0; bump();
+      const res = await browserResult(rec, f => { o.frac = f; bump(); });
+      if (res.cached) o.reused += 1; else markBrowser(d, res);
+      o.finished += 1;
       return d;
     };
-    const here = st.designs.filter(d => d._src.kind === 'grid' && d.aoa === a && feasible(d));
-    let ix = idx(here.length ? here.reduce((b, d) => (d.ld > b.ld ? d : b)) : { m: 2, p: 4, t: 12 });
-    let best = await score(ix);
-    o.start_id = best && best.id;
-    if (!feasible(best)) {
-      o.message = `${best ? best.naca : 'The start design'} is flagged: pick a trusted start design and try again`;
+    const gradAt = async d => {
+      const rec = D.byKey.get(d.key) || d;
+      o.phase = `differentiating the models at ${d.naca}`; o.frac = 0;
+      o.message = `At ${d.naca} (L/D ${d.ld.toFixed(1)}): computing the gradient of L/D in your browser`;
+      bump();
+      const g = await browserGradient(rec, f => { o.frac = f; bump(); });
+      o.grad = { at: d.naca, dld: g.dld, seconds: g.cached ? null : g.seconds };
+      bump();
+      return g;
+    };
+    const say = (best, c, g, delta) => {
+      const cand = gridAt(c, a);
+      o.message = `At ${best.naca} (L/D ${best.ld.toFixed(1)}), gradient ${fmtGrad(g.dld)}. ` +
+        `${live ? 'Computing' : 'Trying'} ${cand ? cand.naca : '...'}${live ? ' in your browser' : ''}, ${delta.toFixed(2)} grid steps along it`;
+      bump();
+    };
+    st.status = { text: `Optimiser: gradients${live ? ' and designs' : ''} computed in your browser`, since: Date.now() / 1000, busy: true };
+    let r;
+    try {
+      r = await ascend(start, score, gradAt, budget, o, say);
+    } catch (e) {
+      r = { error: e };
+    }
+    const took = mmss((Date.now() - o.started) / 1000);
+    if (r.error) {
+      o.message = o.stop ? `Stopped after ${took}.` : `The model could not run here: ${r.error.message}.`;
+    } else if (r.status === 'start flagged') {
+      o.message = `${r.best ? r.best.naca : 'The start design'} is flagged: pick a trusted start design and try again`;
     } else {
-      best.accepted_run = o.run;
-      o.best_id = best.id;
-      let last = null, converged = false;
-      while (o.evals < o.budget && !o.stop) {
-        let moves = [[0, 1], [0, -1], [1, 1], [1, -1], [2, 1], [2, -1]];
-        if (last) moves = [last, ...moves.filter(mv => mv[0] !== last[0] || mv[1] !== last[1])];
-        let moved = false;
-        for (const [k, s] of moves) {
-          if (o.evals >= o.budget || o.stop) break;
-          const c = [...ix];
-          c[k] += s;
-          if (c[k] < 0 || c[k] >= [A.m, A.p, A.t][k].length) continue;
-          if (k === 1 && A.m[c[0]] === 0) continue;        // camber position means nothing without camber
-          const cand = at(c);
-          o.message = `Best so far ${best.naca} (L/D ${best.ld.toFixed(1)}); trying ${cand ? cand.naca : '...'}`;
-          bump();
-          const d = await score(c);
-          if (feasible(d) && d.ld > best.ld + 1e-6) {
-            ix = c; best = d; last = [k, s]; moved = true;
-            d.accepted_run = o.run; o.best_id = d.id;
-            break;
+      const b = r.best;
+      b.accepted_run = o.run; o.best_id = b.id;
+      o.message = r.status === 'stopped' ? `Stopped. Best: ${b.naca}, L/D ${b.ld.toFixed(1)}`
+        : r.status === 'converged' ? `Converged on the grid: ${b.naca}, L/D ${b.ld.toFixed(1)}: no section along its gradient is better and trusted`
+        : r.status === 'stationary' ? `Converged: ${b.naca}, L/D ${b.ld.toFixed(1)}, where the gradient points out of the grid's bounds`
+        : `Budget used. Best: ${b.naca}, L/D ${b.ld.toFixed(1)}`;
+      o.message += `. Path: ${r.path.join(' → ')}; ${r.steps.length} gradient${r.steps.length === 1 ? '' : 's'} and ${r.evals} design${r.evals === 1 ? '' : 's'}`;
+      if (live) {
+        o.message += `, all computed in your browser in ${took}` + (o.reused ? ` (${o.reused} design${o.reused === 1 ? '' : 's'} computed earlier in this visit).` : '.');
+        if (r.status !== 'stopped') {         // the same search on the saved answers, with the same gradients
+          try {
+            const saved = await ascend(start, async ix => gridAt(ix, a), async d => {
+              if (!grads.has(d.key)) throw new Error('uncached');
+              return grads.get(d.key);
+            }, budget, null, null);
+            o.message += saved.best && saved.best.key === b.key && saved.path.join() === r.path.join()
+              ? ' Same path and same result as with the saved answers.'
+              : ` With the saved answers the search goes ${saved.path.join(' → ')} instead.`;
+          } catch (e) {
+            o.message += ' With the saved answers the search would leave this path, so it was not compared.';
           }
         }
-        if (!moved && !o.stop && o.evals < o.budget) { converged = true; break; }
+      } else {
+        o.message += ` in ${took} (the gradients computed in your browser, the designs read from the saved answers).`;
       }
-      o.message = o.stop ? `Stopped. Best: ${best.naca}, L/D ${best.ld.toFixed(1)}`
-        : converged ? `Converged on the grid: ${best.naca}, L/D ${best.ld.toFixed(1)} (no better trusted neighbour)`
-        : `Budget used. Best: ${best.naca}, L/D ${best.ld.toFixed(1)}`;
     }
-    o.running = false;
+    o.running = false; o.frac = 0; o.phase = '';
+    st.status = { text: `Optimiser finished (${took})`, since: Date.now() / 1000, busy: false };
     bump();
   }
 
@@ -124,9 +209,9 @@
     const g = D.grid, A = g.axes;
     return {
       version: st.version, settings: st.settings,
-      backend: { ready: true, error: null, name: g.model.name, detail: 'precomputed, read-only', kind: 'static', members: g.model.members },
+      backend: { ready: true, error: null, name: g.model.name, detail: g.browser ? 'answers saved; runs in your browser too' : 'answers computed in advance', kind: 'static', members: g.model.members },
       calibration: { state: 'done', ...g.calibration },
-      status: { ...st.status, elapsed: 0, evaluating: false },
+      status: { ...st.status, elapsed: st.optimiser.running ? (Date.now() - st.optimiser.started) / 1000 : 0, evaluating: false },
       optimiser: st.optimiser, sensitivity: { running: false }, sens_params: {},
       cfd: { kind: 'static', message: '', retrain: null, workdir: '', user_cases: '', train_list: '' },
       flagged: flaggedOnSite(), flagq: { running: false, message: '' },
@@ -196,7 +281,7 @@
       const name = decodeURIComponent(path.split('/').pop()), all = await file('cases.json'), c = all[name];
       const meta = D.dataset.find(x => x.name === name);
       return c && meta ? json({ ...meta, ...c })
-        : fail('The read-only version includes the surface pressure of the validation runs, the separation study and the training runs near its angles, not of this one.');
+        : fail('The web version includes the surface pressure of the validation runs, the separation study and the training runs near its angles, not of this one.');
     }
     if (path === '/api/evaluate') {
       const x = snap(body.m, body.p, body.t, body.aoa != null ? body.aoa : st.settings.aoa);
@@ -211,21 +296,27 @@
     if (path === '/api/settings') {
       const a = nearest(D.grid.aoas, body.aoa);
       st.settings = { ...st.settings, aoa: a };
-      st.status = { text: `α ${a}°: the read-only version has ${D.grid.aoas.join(', ')}° at Re ${(D.grid.re / 1e6).toFixed(1)} million`,
+      st.status = { text: `α ${a}°: the web version has ${D.grid.aoas.join(', ')}° at Re ${(D.grid.re / 1e6).toFixed(1)} million`,
                     since: Date.now() / 1000, busy: false };
       bump();
       return json({ ok: true });
     }
     if (path === '/api/optimise') {
       if (st.optimiser.running) return fail('The optimiser is already running.');
-      optimise(Math.max(1, +body.budget || 30));
+      if (browserBusy) return fail('The model is already running in your browser.');
+      if (!STATIC.canRunModel()) return fail('The optimiser needs the model files, which this copy of the site does not have.');
+      optimise(Math.max(1, +body.budget || 30), !!body.live);
       return json({ ok: true });
     }
-    if (path === '/api/stop') { st.optimiser.stop = true; return json({ ok: true }); }
+    if (path === '/api/stop') {
+      st.optimiser.stop = true;
+      abortBrowser();
+      return json({ ok: true });
+    }
     if (path === '/api/dismiss') { st.last_error = null; bump(); return json({ ok: true }); }
-    if (path.startsWith('/api/cfd/')) return fail('CFD checks need the full app with OpenFOAM; this read-only version shows the checks already done.');
+    if (path.startsWith('/api/cfd/')) return fail('CFD checks need the full app with OpenFOAM; this web version shows the checks already done.');
     if (path === '/api/quit') return json({ ok: true });
-    return fail('Not available in the read-only version.', 404);
+    return fail('Not available in the web version.', 404);
   }
 
   window.fetch = (url, opts) => (typeof url === 'string' && url.startsWith('/api/')) ? route(url, opts) : realFetch(url, opts);
@@ -238,7 +329,7 @@
     if (pool) return pool;
     const n = Math.max(1, Math.min(8, navigator.hardwareConcurrency || 2));
     pool = Array.from({ length: n }, () => {
-      const w = new Worker('gnn_worker.js');
+      const w = new Worker('gnn_worker.js' + (VERSION ? '?' + VERSION : ''));
       w.ready = new Promise((res, rej) => {
         w.onmessage = e => (e.data.cmd === 'ready' ? res() : rej(new Error(e.data.message || 'worker failed')));
         w.onerror = ev => rej(new Error(ev.message || 'the model could not start in this browser'));
@@ -254,7 +345,55 @@
     for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
     return new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
   }
-  async function runInBrowser(rec, onProgress) {
+  // One run at a time (they share the workers); abortBrowser() stops the one running and frees the workers.
+  let browserBusy = false, abortRun = null, token = null;
+  const results = new Map();                        // key -> this browser's answer, reused by the optimiser
+  function abortBrowser() {
+    if (!abortRun) return;
+    token.aborted = true;
+    if (pool) pool.forEach(w => w.terminate());
+    pool = null;
+    abortRun(new Error('stopped'));
+  }
+  async function browserResult(rec, onProgress) {
+    if (results.has(rec.key)) { onProgress(1, 'Done (computed earlier in this browser)'); return { ...results.get(rec.key), cached: true }; }
+    const res = await runInBrowser(rec, onProgress, 'run');
+    results.set(rec.key, res);
+    return res;
+  }
+  // the gradient of L/D with respect to camber, camber position and thickness, computed here (cached)
+  const grads = new Map();
+  async function browserGradient(rec, onProgress) {
+    if (grads.has(rec.key)) { onProgress(1, 'Done (computed earlier in this browser)'); return { ...grads.get(rec.key), cached: true }; }
+    const res = await runInBrowser(rec, onProgress, 'grad');
+    grads.set(rec.key, res);
+    return res;
+  }
+  // a design on the table takes this browser's answer in place of the saved one (they agree to rounding)
+  const BROWSER_KEYS = ['cl', 'cd', 'cd_counts', 'ld', 'disagreement', 'disagreement_on', 'le_risk', 'le_risk_side', 'cp_min',
+                        'flags', 'flag_reasons', 'flag', 'flag_reason', 'spread_cl', 'spread_cd', 'spread_fields'];
+  function markBrowser(d, res) {
+    for (const k of BROWSER_KEYS) if (res[k] !== undefined) d[k] = res[k];
+    d.computed = 'browser';
+    d.seconds = Math.round(res.seconds * 10) / 10;
+    st.status = { text: `${d.naca}: computed in your browser in ${d.seconds.toFixed(0)} s`, since: Date.now() / 1000, busy: false };
+    bump();
+  }
+  async function runInBrowser(rec, onProgress, cmd) {
+    if (browserBusy) throw new Error('the model is already running in this browser');
+    browserBusy = true;
+    const tk = token = { aborted: false };
+    try {
+      return await new Promise((resolve, reject) => {
+        abortRun = reject;
+        runOnce(rec, onProgress, tk, cmd).then(resolve, reject);
+      });
+    } finally {
+      browserBusy = false; abortRun = null; token = null;
+    }
+  }
+  async function runOnce(rec, onProgress, tk, cmd) {
+    const live = () => { if (tk.aborted) throw new Error('stopped'); };
     const B = D.grid.browser;
     if (!B) throw new Error('this site was published without the model files');
     const t0 = performance.now();
@@ -271,84 +410,64 @@
     const G = GNN.unpackGraphs(await inflate((await r.json()).data));
     const Uin = Math.round(D.grid.re * B.nu * 1000) / 1000;
     const { X7, graphs } = GNN.sectionInputs(G, Uin, rec.aoa);
+    live();
     const workers = workerPool();
     onProgress(0, `Starting ${workers.length} worker${workers.length === 1 ? '' : 's'}`);
     await Promise.all(workers.map(w => w.ready));
-    const M = B.members, n = G.n, nPass = M.length * graphs.length;
-    const tot = Array.from({ length: M.length }, () => new Float64Array(n * 4));
-    const cnt = new Float64Array(n), forces = Array.from({ length: M.length }, () => [0, 0]);
-    graphs.forEach(idx => { for (let i = 0; i < idx.length; i++) cnt[idx[i]] += 1; });
+    live();
+    const M = B.members, nPass = M.length * graphs.length;
+    const outs = M.map(() => []);
     let done = 0;
     const partial = new Map();
+    const what = cmd === 'grad' ? 'Differentiating the 5 models on the 4 graphs' : 'Running the 5 models on the 4 graphs';
     const tell = () => {
       let f = done;
       for (const v of partial.values()) f += v;
-      onProgress(f / nPass, `Running the 5 models on the 4 graphs: ${done} of ${nPass} done`);
+      onProgress(f / nPass, `${what}: ${done} of ${nPass} done`);
     };
     // one job per graph and model, graph by graph, so a worker mostly reuses the graph it just built
     const run = Date.now(), queue = [];
     graphs.forEach((idx, gi) => M.forEach((_, mi) => queue.push({ idx, gi, mi, job: gi * M.length + mi })));
     await Promise.all(workers.map(w => new Promise((resolve, reject) => {
       const next = () => {
-        const q = queue.shift();
+        const q = tk.aborted ? null : queue.shift();
         if (!q) { resolve(); return; }
         w.onmessage = e => {
           const m = e.data;
           if (m.cmd === 'progress') { partial.set(`${m.job}/${m.member}`, m.frac); tell(); }
           else if (m.cmd === 'result') {
-            const S = M[m.member], T = tot[m.member], idx = graphs[Math.floor(m.job / M.length)], fl = m.fields;
-            for (let r = 0; r < idx.length; r++) for (let c = 0; c < 4; c++)
-              T[idx[r] * 4 + c] += fl[r * 4 + c] * S.y_std[c] + S.y_mean[c];
-            forces[m.member][0] += m.forces[0] * S.c_std[0] + S.c_mean[0];
-            forces[m.member][1] += m.forces[1] * S.c_std[1] + S.c_mean[1];
+            outs[m.member][Math.floor(m.job / M.length)] = cmd === 'grad'
+              ? { forces: m.forces, dforces: m.dforces } : { forces: m.forces, fields: m.fields };
             partial.delete(`${m.job}/${m.member}`);
             done += 1; tell();
           } else if (m.cmd === 'done') next();
           else if (m.cmd === 'error') reject(new Error(m.message));
         };
         w.onerror = ev => reject(new Error(ev.message || 'a worker stopped'));
-        w.postMessage({ cmd: 'run', job: q.job, graphKey: `${run}/${q.gi}`, X7, idx: q.idx, nWall: G.nWall, members: [q.mi] });
+        w.postMessage({ cmd, job: q.job, graphKey: `${run}/${q.gi}`, runKey: run, X7, idx: q.idx, nWall: G.nWall,
+                        members: [q.mi], m: rec.m, p: rec.p, t: rec.t });
       };
       next();
     })));
-    // the ensemble, and the trust check's spreads (surrogate_backend._trust)
-    const nm = M.length, per = forces.map(f => [f[0] / graphs.length, f[1] / graphs.length]);
-    const P = tot.map(T => {
-      const out = new Float64Array(n * 4);
-      for (let i = 0; i < n; i++) for (let c = 0; c < 4; c++) out[i * 4 + c] = T[i * 4 + c] / cnt[i];
-      for (let i = 0; i < G.nWall; i++) { out[i * 4] = 0; out[i * 4 + 1] = 0; }      // no-slip at the wall
-      for (let i = 0; i < n; i++) out[i * 4 + 3] = Math.max(out[i * 4 + 3], 0);
-      return out;
-    });
-    const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
-    const std = a => { const m = mean(a); return Math.sqrt(mean(a.map(v => (v - m) ** 2))); };
-    const cl = mean(per.map(x => x[0])), cd = mean(per.map(x => x[1]));
-    let fsum = 0;
-    for (let c = 0; c < 4; c++) {
-      let num = 0, den = 0;
-      for (let i = 0; i < n; i++) {
-        let m1 = 0, m2 = 0;
-        for (let k = 0; k < nm; k++) { const v = P[k][i * 4 + c]; m1 += v; m2 += v * v; }
-        m1 /= nm; num += Math.max(m2 / nm - m1 * m1, 0); den += m1 * m1;
-      }
-      fsum += Math.sqrt(num) / Math.max(Math.sqrt(den), 1e-12);
-    }
-    const spreads = { cl: std(per.map(x => x[0])), cd: std(per.map(x => x[1])), fields: fsum / 4 };
-    const cal = D.grid.calibration || {};
-    const ratios = Object.fromEntries(Object.entries(spreads).map(([k, v]) => [k, cal[k] ? v / cal[k] : null]));
-    const worst = Object.keys(ratios).reduce((a, b) => ((ratios[b] || 0) > (ratios[a] || 0) ? b : a), 'cl');
-    let cpMin = Infinity;
-    for (let i = 0; i < G.nWall; i++) cpMin = Math.min(cpMin, mean(P.map(Pk => Pk[i * 4 + 2])));
     onProgress(1, 'Done');
-    return { cl, cd, ld: cl / cd, per_model: per, spreads, disagreement: ratios[worst], disagreement_on: worst,
-             threshold: cal.threshold, cp_min: cpMin, seconds: (performance.now() - t0) / 1000,
-             workers: workers.length, nodes: n };
+    const seconds = (performance.now() - t0) / 1000;
+    if (cmd === 'grad') return { ...GNN.ensembleGrad(outs, M), seconds, workers: workers.length };
+    // the ensemble and its trust check (gnn.js: surrogate_backend._trust, Stratford, designer._apply_trust)
+    const res = GNN.ensemble(G, graphs, outs, M, D.grid.calibration || {}, Uin, B.nu);
+    return { ...res, threshold: (D.grid.calibration || {}).threshold, seconds, workers: workers.length, nodes: G.n };
   }
 
-  // ---------------------------------------------------------------- helpers the page calls in read-only mode
+  // ---------------------------------------------------------------- helpers the page calls in the web version
   window.STATIC = {
     canRunModel: () => !!(D.grid && D.grid.browser) && typeof Worker !== 'undefined' && typeof GNN !== 'undefined',
-    runInBrowser,
+    runInBrowser: browserResult,
+    gradient: browserGradient,
+    markBrowser: (m, p, t, res) => {
+      const x = snap(m, p, t, st.settings.aoa), key = keyOf(x.aoa, x.m, x.p, x.t);
+      const d = st.designs.find(e => e._src.kind === 'grid' && e._src.key === key);
+      if (d) markBrowser(d, res);
+    },
+    browserBusy: () => browserBusy,
     selected: (m, p, t) => { const x = snap(m, p, t, st.settings.aoa); return D.byKey.get(keyOf(x.aoa, x.m, x.p, x.t)); },
     gridAt: aoa => (D.grid ? D.grid.designs.filter(d => d.aoa === aoa) : []),
     isOnTable: rec => st.designs.some(d => d._src.kind === 'grid' && d._src.key === keyOf(rec.aoa, rec.m, rec.p, rec.t)),
