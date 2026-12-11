@@ -1,0 +1,1690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Airfoil designer (read-only)</title>
+<meta name="claude:search" content="A read-only airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f5f5f2; --card: #ffffff; --ink: #1c1c1a; --muted: #6b6a65; --faint: #a8a69f;
+    --line: #e3e2dc; --grid: #eeede8; --accent: #2a6fdb; --accent-soft: #dbe7fb;
+    --flag: #c2413b; --flag-soft: #fbeceb; --ok: #2f8a4c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  header { display: flex; align-items: center; gap: 18px; padding: 12px 20px; background: var(--card);
+           border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0 8px 0 0; font-weight: 650; }
+  .cond { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  .cond input { width: 64px; }
+  .chip { padding: 3px 10px; border-radius: 999px; background: var(--bg); color: var(--muted); font-size: 12.5px;
+          border: 1px solid var(--line); white-space: nowrap; }
+  .chip.ok { color: var(--ok); } .chip.warn { color: #9a6a00; } .chip.bad { color: var(--flag); }
+  .spacer { flex: 1; }
+  input[type=number] { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  button { font: inherit; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--line); background: #fff;
+           color: var(--ink); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--faint); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  main { display: grid; grid-template-columns: clamp(250px, 28vw, 380px) minmax(0, 1fr); gap: 16px; padding: 16px 20px 70px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; font-weight: 650; }
+  .left { display: flex; flex-direction: column; gap: 16px; }
+  .param { display: grid; grid-template-columns: minmax(0, 1fr) 64px; gap: 2px 10px; align-items: center; margin-bottom: 6px; }
+  .param label { color: var(--muted); font-size: 13px; }
+  .param input[type=range] { grid-column: 1 / 3; width: 100%; accent-color: var(--accent); }
+  .naca { font-size: 22px; font-weight: 650; margin: 6px 0 0; }
+  #preview { display: block; margin: 0 0 6px; max-height: 120px; }
+  details.more { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+  details.more > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .moresum { font-weight: 400; } .moresum.warn { color: var(--flag); }
+  .fixedcond { color: var(--ink); font-weight: 600; }
+  #browserBox { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fcfcfa; font-size: 13px; }
+  #browserBox .progress { margin: 6px 0 4px; }
+  #browserBox .match { color: var(--ok); font-weight: 600; }
+  #browserBox .nomatch { color: var(--flag); font-weight: 600; }
+  #browserBox table.mini { margin-top: 6px; font-size: 12.5px; }
+  #browserBox table.mini th, #browserBox table.mini td { padding: 3px 4px; }
+  #browserBox { overflow-x: auto; }
+  details.more h3 { margin-top: 16px; }
+  .plotcard { container-type: inline-size; }
+  .dsctl select { font: inherit; font-size: 13px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; max-width: 100%; }
+  details.dsmore { position: relative; }
+  details.dsmore > summary { cursor: pointer; list-style: none; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; }
+  details.dsmore > summary::-webkit-details-marker { display: none; }
+  .dspanel { position: absolute; z-index: 4; right: 0; top: calc(100% + 4px); width: min(330px, 80vw); background: var(--card);
+             border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; box-shadow: 0 6px 20px rgba(0,0,0,.08);
+             display: grid; gap: 6px; font-size: 13px; }
+  .dspanel .near input { width: 52px; }
+  @container (max-width: 600px) {
+    .tabs .tab .tl { display: none; } .tabs .tab .ts { display: inline; }
+    .tabs .tab { padding: 8px 9px 9px; }
+  }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  .warnline { color: #9a6a00; font-size: 12.5px; min-height: 18px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .result { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+  .metric { background: var(--bg); border-radius: 8px; padding: 8px 10px; }
+  .metric .v { font-size: 18px; font-weight: 650; }
+  .metric .k { color: var(--muted); font-size: 12px; }
+  .trust { margin-top: 8px; font-size: 13px; }
+  .trust.flag { color: var(--flag); }
+  code.cmd { display: block; background: var(--bg); padding: 6px 8px; border-radius: 6px; font-size: 11.5px;
+             word-break: break-all; margin: 4px 0; color: var(--ink); }
+  .progress { height: 6px; background: var(--grid); border-radius: 3px; overflow: hidden; margin: 10px 0 6px; }
+  .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+  .plotwrap { position: relative; }
+  .plotcard { align-self: start; }
+  #plotTitle { text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--ink); }
+  svg text { font-family: inherit; }
+  #tip { position: absolute; pointer-events: none; background: rgba(28,28,26,.92); color: #fff; padding: 6px 9px;
+         border-radius: 7px; font-size: 12px; display: none; white-space: nowrap; z-index: 3; }
+  .tablecard { grid-column: 1 / 3; }
+  .tablehead { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .tablehead h2 { margin: 0; }
+  .scroll { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; border-bottom: 1px solid var(--grid); text-align: right; white-space: nowrap; }
+  th { position: sticky; top: 0; background: #fafaf8; color: var(--muted); font-weight: 600; cursor: pointer; user-select: none; }
+  th.l, td.l { text-align: left; }
+  tr:hover td { background: #fafaf8; }
+  tr.sel td { background: var(--accent-soft); }
+  tr.best td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+  tr.best td.name { font-weight: 650; color: var(--accent); }
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; }
+  .badge.flag { background: var(--flag-soft); color: var(--flag); }
+  .badge.okb { background: #e8f4ec; color: var(--ok); }
+  .badge.rangeb { background: #fbf3dc; color: #8a5f00; }
+  .badge.pend { background: var(--bg); color: var(--muted); }
+  .badge + .badge { margin-left: 4px; }
+  .checks3 { margin-top: 10px; display: grid; gap: 5px; font-size: 13px; }
+  .chk { display: grid; grid-template-columns: 18px 1fr; gap: 2px 6px; align-items: baseline; }
+  .chk .ico { font-weight: 700; text-align: center; }
+  .chk.ok .ico { color: var(--ok); } .chk.bad .ico { color: var(--flag); } .chk.na .ico { color: var(--faint); }
+  .chk.bad.range .ico { color: #8a5f00; }
+  .chk .what { color: var(--muted); }
+  .chk.bad .what { color: var(--flag); } .chk.bad.range .what { color: #8a5f00; }
+  .err { color: var(--flag); white-space: normal; text-align: left; }
+  .banner { grid-column: 1 / 3; padding: 10px 14px; border-radius: 10px; background: var(--flag-soft); color: var(--flag);
+            display: none; white-space: pre-wrap; }
+  .banner button { float: right; margin-left: 12px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: -4px -16px 14px; padding: 0 12px; }
+  .tab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 12px 9px;
+         color: var(--muted); font-weight: 600; margin-bottom: -1px; }
+  .tab.active { color: var(--ink); border-bottom-color: var(--accent); }
+  .tab .ts { display: none; }
+  .tab:hover:not(.active) { color: var(--ink); }
+  .panehead { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 4px; }
+  .panehead h2 { margin: 0; text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--ink); }
+  .panehead select { font: inherit; font-size: 12.5px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; max-width: 290px; }
+  h3 { font-size: 13.5px; margin: 18px 0 2px; font-weight: 650; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 4px 11px; font-size: 13px; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--accent-soft); color: #1d55b0; font-weight: 600; }
+  .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 4px 14px; margin: 10px 0; font-size: 13px; }
+  .checks .sub { margin-left: 22px; display: block; margin-top: -2px; }
+  .empty { color: var(--muted); padding: 40px 10px; text-align: center; }
+  .flagline { color: var(--flag); font-size: 13px; margin-top: 4px; }
+  .staticnote { grid-column: 1 / 3; padding: 10px 14px; border-radius: 10px; background: var(--accent-soft); color: #1d3f75; font-size: 13.5px; }
+  .dsctl { gap: 6px 10px; font-size: 13px; margin: 2px 0 6px; }
+  .dsctl input[type=number] { width: 52px; padding: 2px 4px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--muted); margin: 0 0 4px; }
+  .lg { display: inline-flex; align-items: center; gap: 5px; }
+  .cfdbox { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fcfcfa; }
+  .cfdbox .badge { font-size: 12px; }
+  .cfdbox table.mini { width: 100%; }
+  .cfdbox table.mini th, .cfdbox table.mini td { padding: 3px 5px; }
+  table.mini { border-collapse: collapse; font-size: 12.5px; width: auto; }
+  table.mini th, table.mini td { padding: 3px 9px; border-bottom: 1px solid var(--grid); text-align: right; position: static; }
+  table.mini th { background: none; color: var(--muted); font-weight: 600; cursor: default; }
+  table.mini.wide { width: 100%; }
+  table.mini .l { text-align: left; }
+  table.mini tr[data-id] { cursor: pointer; }
+  table.grid2 td.big { text-align: center; padding: 8px 14px; font-size: 15px; }
+  table.grid2 th { text-align: center; max-width: 220px; white-space: normal; }
+  .progress.slim { height: 4px; margin: 2px 0 3px; }
+  pre.cmd { background: var(--bg); padding: 8px 10px; border-radius: 7px; font-size: 11.5px; white-space: pre-wrap; word-break: break-all; }
+  .limits input { width: 70px; }
+  .tip { position: absolute; pointer-events: none; background: rgba(28,28,26,.92); color: #fff; padding: 6px 9px;
+         border-radius: 7px; font-size: 12px; display: none; white-space: nowrap; z-index: 3; }
+  footer { position: fixed; bottom: 0; left: 0; right: 0; background: var(--card); border-top: 1px solid var(--line);
+           padding: 8px 20px; display: flex; gap: 12px; align-items: center; font-size: 13px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
+  .dot.busy { background: var(--accent); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+  .staticnote summary { cursor: pointer; }
+  .staticnote details[open] summary { margin-bottom: 4px; }
+
+  @media (max-height: 520px) and (min-width: 601px) {
+    header { position: static; padding: 8px 16px; gap: 8px 14px; }
+    footer { position: static; }
+    main { padding: 10px 12px 16px; gap: 12px; }
+    .card { padding: 10px 12px; }
+    .card h2 { margin-bottom: 6px; }
+    #preview { max-height: 78px; }
+    .naca { font-size: 19px; }
+    #plotTitle, #dsNote, .staticnote details:not([open]) ~ * { display: none; }
+    .tabs { margin-bottom: 8px; }
+  }
+  /* Phones: one column, in the order you use it (design, plot, optimiser, table); plots redrawn narrower */
+  @media (max-width: 600px) {
+    header { position: static; padding: 10px 12px; gap: 8px 12px; }
+    header h1 { width: 100%; }
+    .chip { white-space: normal; }
+    .cond input { width: 62px; }
+    main { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 10px 8px 64px; }
+    .left { display: contents; }
+    .banner, .staticnote, .tablecard { grid-column: 1 / -1; }
+    .banner, .staticnote { order: 0; }
+    .designcard { order: 1; }
+    .plotcard { order: 2; }
+    .tablecard { order: 3; }
+    .dspanel { right: auto; left: 0; }
+    .card { padding: 12px; }
+    .tabs { margin: -4px -12px 12px; padding: 0 4px; overflow-x: auto; scrollbar-width: none; }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab { padding: 9px 9px 10px; white-space: nowrap; font-size: 13.5px; flex: none; }
+    #tip, .tip { white-space: normal; max-width: min(280px, 82vw); }
+    .panehead select { max-width: 100%; flex: 1 1 100%; }
+    input[type=number], select { font-size: 16px; }      /* smaller makes iOS zoom in on focus */
+    .dspanel .near input { width: 56px; }
+    .staticnote { font-size: 13px; }
+    .tablehead { flex-wrap: wrap; }
+    footer { padding: 8px 12px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Airfoil designer</h1>
+  <div class="cond">
+    Re <input id="re" type="number" step="0.1" min="2" max="6"> million,
+    α <input id="aoa" type="number" step="0.5" min="-5" max="15">°
+    <button id="applyCond">Apply</button>
+  </div>
+  <span id="modelChip" class="chip">Model: starting</span>
+  <span id="trustChip" class="chip">Trust check: pending</span>
+  <div class="spacer"></div>
+  <button id="quit" title="Stop the designer">Quit</button>
+</header>
+
+<main>
+  <div class="banner" id="backendBanner"></div>
+  <div class="banner" id="errBanner"><button id="dismiss">Dismiss</button><span id="errText"></span></div>
+
+  <div class="left">
+    <section class="card designcard">
+      <h2>Profile designer</h2>
+      <div class="param"><label for="m" title="Maximum camber, % of chord: the first digit">Camber, % of chord</label>
+        <input id="m" type="number" step="0.1"><input id="mr" type="range" step="0.1"></div>
+      <div class="param"><label for="p" title="Position of maximum camber, tenths of chord: the second digit">Camber position, tenths</label>
+        <input id="p" type="number" step="0.1"><input id="pr" type="range" step="0.1"></div>
+      <div class="param"><label for="t" title="Thickness, % of chord: the last two digits">Thickness, % of chord</label>
+        <input id="t" type="number" step="0.1"><input id="tr" type="range" step="0.1"></div>
+      <div class="naca" id="nacaLabel">NACA 2412</div>
+      <svg id="preview" viewBox="0 0 360 120" width="100%"></svg>
+      <div class="row">
+        <button class="primary" id="evaluate">Estimate lift and drag</button>
+        <button id="browserRun" hidden title="Run the 5 models on this section's mesh here, in your browser, and compare with the precomputed answer">Run it in your browser</button>
+        <span class="sub" id="evalHint"></span>
+      </div>
+      <div id="browserBox" hidden></div>
+      <details class="more" id="moreBox">
+        <summary>Details and optimiser<span class="moresum" id="moreSum"></span></summary>
+        <div class="sub" id="nacaDesc"></div>
+        <div class="warnline" id="rangeWarn"></div>
+        <div id="resultBox"></div>
+        <h3>Optimise lift/drag ratio</h3>
+        <div class="sub" id="optIntro">Compass search on the three NACA parameters, inside AirfRANS's training ranges, starting
+          from the best trusted design at these conditions (or NACA 2412). A design the trust check flags is never
+          accepted as an improvement.</div>
+        <div class="row" style="margin-top:10px">
+          Budget <input id="budget" type="number" min="5" max="200" step="5" value="30" style="width:64px"> new designs
+          <span class="sub" id="eta"></span>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button class="primary" id="optimise">Optimise lift/drag ratio</button>
+          <button id="stop">Stop</button>
+        </div>
+        <div class="progress"><div id="bar"></div></div>
+        <div class="sub" id="optMsg"></div>
+      </details>
+    </section>
+  </div>
+
+  <section class="card plotcard">
+    <div class="tabs">
+      <button class="tab active" data-tab="ld"><span class="tl">Lift against drag</span><span class="ts">Lift/drag</span></button>
+      <button class="tab" data-tab="field"><span class="tl">Pressure field</span><span class="ts">Field</span></button>
+      <button class="tab" data-tab="cp"><span class="tl">Surface Cp</span><span class="ts">Surface Cp</span></button>
+      <button class="tab" data-tab="cfd"><span class="tl">CFD checks</span><span class="ts">CFD checks</span></button>
+    </div>
+
+    <div class="pane" id="pane-ld">
+      <h2 id="plotTitle">Lift against drag</h2>
+      <div class="row dsctl">
+        <label class="sub" for="dsMode">CFD runs</label>
+        <select id="dsMode" title="CFD runs to show beside the designs">
+          <option value="near">training and validation, nearby</option>
+          <option value="trval">training and validation, any conditions</option>
+          <option value="study">separation study</option>
+          <option value="all">all</option>
+          <option value="none">none</option>
+          <option value="custom" hidden>custom</option>
+        </select>
+        <details class="dsmore"><summary class="sub">Filter</summary>
+          <div class="dspanel">
+            <label><input type="checkbox" id="dsTrain" checked> training</label>
+            <label><input type="checkbox" id="dsVal" checked> validation</label>
+            <label title="Cached CFD runs this model did not use: the targeted runs of the separation study, and the outlier"><input type="checkbox" id="dsOther"> others</label>
+            <label><input type="checkbox" id="dsAll"> any conditions</label>
+            <span class="near">or within ± <input id="dsDa" type="number" value="2" step="0.5" min="0">° and ±
+              <input id="dsDre" type="number" value="1" step="0.25" min="0"> million of these conditions</span>
+            <span class="sub">The separation study: the targeted CFD runs at about −4°, where the flow separates on the
+              lower surface. Test cases are never shown.</span>
+          </div>
+        </details>
+      </div>
+      <div class="legend" id="ldLegend"></div>
+      <div class="sub" id="dsNote" style="margin-bottom:4px"></div>
+      <div class="plotwrap">
+        <svg id="plot" viewBox="0 0 760 520" width="100%"></svg>
+        <div id="tip"></div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-field" hidden>
+      <div class="panehead">
+        <h2 id="fieldTitle">Pressure coefficient</h2>
+        <div class="spacer"></div>
+        <select id="fieldSel" title="Design to show"></select>
+        <label class="sub"><input type="checkbox" id="lockScale"> Lock colour scale</label>
+      </div>
+      <div class="sub" id="fieldSub"></div>
+      <div id="fieldFlag" class="flagline"></div>
+      <div class="plotwrap" id="fieldWrap">
+        <svg id="field" viewBox="0 0 760 478" width="100%"></svg>
+        <div class="tip" id="ftip"></div>
+      </div>
+      <div id="fieldMsg"></div>
+    </div>
+
+    <div class="pane" id="pane-cp" hidden>
+      <div class="panehead">
+        <h2 id="cpTitle">Surface pressure</h2>
+        <div class="spacer"></div>
+        <select id="cpSel" title="Design or CFD run to show"></select>
+      </div>
+      <div class="sub" id="cpSub"></div>
+      <div id="cpFlag" class="flagline"></div>
+      <div id="cpMsg"></div>
+      <div class="legend" id="cpLegend" style="margin-top:8px"></div>
+      <div class="plotwrap" id="cpWrap">
+        <svg id="cpPlot" viewBox="0 0 760 530" width="100%"></svg>
+        <div class="tip" id="cptip"></div>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-cfd" hidden>
+      <div class="panehead"><h2>Were the flags right? Designs checked in CFD</h2></div>
+      <div id="cfdSummary" style="margin:6px 0 12px"></div>
+      <div id="cfdTables"></div>
+      <div class="row limits" style="margin-top:12px">
+        <span class="sub">The surrogate counts as wrong beyond</span>
+        <input id="limCd" type="number" step="0.5" min="0.5"> <span class="sub">drag counts or</span>
+        <input id="limCl" type="number" step="0.01" min="0.005"> <span class="sub">in lift</span>
+        <button id="limApply">Apply</button>
+      </div>
+      <h3>Flagged, not checked yet</h3>
+      <div class="sub" id="flagSummary"></div>
+      <div class="row" id="flagQueueRow" style="margin-top:6px">
+        <button class="primary" id="flagQueue">Queue the next</button>
+        <input id="flagN" type="number" min="1" max="100" step="1" value="5" style="width:64px">
+        <span class="sub">for CFD, strongest flags first</span>
+        <button id="flagStop" hidden>Stop</button>
+        <span class="sub" id="flagMsg"></span>
+      </div>
+      <div id="flagList" style="overflow-x:auto;margin-top:6px"></div>
+      <h3>Queue</h3>
+      <div id="cfdQueueList"></div>
+      <h3>Checked designs</h3>
+      <div id="cfdDone" style="overflow-x:auto"></div>
+      <h3>Training</h3>
+      <div class="sub" id="cfdTrain"></div>
+      <div class="row" style="margin-top:8px">
+        <button id="retrainBtn">Show the retraining command</button>
+        <button id="cfdScan">Look for finished CFD cases now</button>
+      </div>
+      <div id="retrainBox" style="margin-top:8px"></div>
+      <div class="sub" id="cfdWhere" style="margin-top:10px"></div>
+      <div class="sub" id="cfdMsg" style="margin-top:4px"></div>
+    </div>
+
+  </section>
+
+  <section class="card tablecard">
+    <div class="tablehead">
+      <h2>Designs tested</h2>
+      <label class="sub"><input type="checkbox" id="onlyHere" checked> These conditions only</label>
+      <div class="spacer"></div>
+      <a href="/api/designs.csv"><button>Export CSV</button></a>
+    </div>
+    <div class="scroll"><table id="table"></table></div>
+  </section>
+</main>
+
+<footer><span class="dot" id="dot"></span><span id="statusText">Starting</span></footer>
+
+<script src="gnn.js"></script>
+<script src="static.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const NS = 'http://www.w3.org/2000/svg';
+let S = null, shownVersion = -1, selectedId = null, sortKey = 'id', sortDir = -1, condTouched = false;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} :
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) throw new Error(j.error || r.statusText);
+  return j;
+}
+// Plots are drawn at the width of their column (360 to 760 units), so their text stays readable anywhere;
+// a narrow column on a tall screen (a phone held upright) gets taller plots
+const TOUCH = () => window.matchMedia('(hover: none)').matches;
+function canvasW(svg) { return Math.round(Math.min(1600, Math.max(340, svg.parentElement.clientWidth || 760))); }
+const upright = () => window.innerHeight > window.innerWidth;
+// a plot's height: its natural shape, but no taller than fits on the screen with the pane's controls
+function plotH(W, ratio, extra = 0) {
+  const cap = window.innerHeight < 520 ? window.innerHeight - 110 : window.innerHeight * 0.64;
+  return Math.round(Math.max(220, Math.min(W * ratio, cap - extra)));
+}
+function onLayoutChange() { fieldShown = ''; cpShown = ''; if (S) renderPane(); }
+let lastPlotW = 0, layoutTimer = null;
+new ResizeObserver(() => {
+  const w = $('.plotcard').clientWidth;
+  if (Math.abs(w - lastPlotW) < 8) return;
+  lastPlotW = w; clearTimeout(layoutTimer); layoutTimer = setTimeout(onLayoutChange, 120);
+}).observe($('.plotcard'));
+// A tooltip next to the pointer (or finger), flipped to the left and kept inside the plot when it would overflow
+function placeTip(tp, ev, box) {
+  const x = ev.clientX - box.left, y = ev.clientY - box.top;
+  tp.style.display = 'block'; tp.style.left = (x + 14) + 'px'; tp.style.top = (y - 10) + 'px';
+  requestAnimationFrame(() => {             // after the caller has filled it in
+    const w = tp.offsetWidth;
+    if (x + 14 + w > box.width) tp.style.left = Math.max(0, Math.min(x - 14 - w, box.width - w)) + 'px';
+  });
+}
+document.addEventListener('touchstart', () => {
+  for (const tp of document.querySelectorAll('#tip, .tip')) tp.style.display = 'none';
+}, { passive: true });
+function say(msg) { $('#errText').textContent = msg; $('#errBanner').style.display = 'block'; }
+
+// ---------------------------------------------------------------- NACA 4-digit geometry (closed trailing edge)
+function naca(m, p, t, n = 100) {
+  const M = m / 100, P = p / 10, T = t / 100, up = [], lo = [];
+  for (let i = 0; i <= n; i++) {
+    const x = (1 - Math.cos(Math.PI * i / n)) / 2;
+    const yt = 5 * T * (0.2969 * Math.sqrt(x) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x ** 3 - 0.1036 * x ** 4);
+    let yc = 0, dy = 0;
+    if (M > 0 && P > 0 && P < 1) {
+      if (x < P) { yc = M / P ** 2 * (2 * P * x - x * x); dy = 2 * M / P ** 2 * (P - x); }
+      else { yc = M / (1 - P) ** 2 * (1 - 2 * P + 2 * P * x - x * x); dy = 2 * M / (1 - P) ** 2 * (P - x); }
+    }
+    const th = Math.atan(dy);
+    up.push([x - yt * Math.sin(th), yc + yt * Math.cos(th)]);
+    lo.push([x + yt * Math.sin(th), yc - yt * Math.cos(th)]);
+  }
+  return up.concat(lo.reverse());
+}
+function label(m, p, t) {
+  const int = v => Math.abs(v - Math.round(v)) < 1e-9;
+  if (int(m) && int(p) && int(t) && t < 100) return `NACA ${Math.round(m)}${Math.round(p)}${String(Math.round(t)).padStart(2, '0')}`;
+  return `NACA ${+m}/${+p}/${+t}`;
+}
+function el(tag, attrs = {}, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// ---------------------------------------------------------------- designer
+function params() { return { m: +$('#m').value, p: +$('#p').value, t: +$('#t').value }; }
+function setParams(d) {
+  for (const k of ['m', 'p', 't']) { $('#' + k).value = d[k]; $('#' + k + 'r').value = d[k]; }
+  renderPreview();
+}
+function renderPreview() {
+  const { m, p, t } = params();
+  $('#nacaLabel').textContent = label(m, p, t);
+  $('#nacaDesc').textContent = m > 0
+    ? `Camber ${m}% of chord at ${p * 10}% chord, thickness ${t}%`
+    : `Symmetric section, thickness ${t}%`;
+  const svg = $('#preview'); svg.innerHTML = '';
+  const aoa = S ? S.settings.aoa : 0, sx = 300, x0 = 40, y0 = 62;
+  const pts = naca(m, p, t).map(([x, y]) => `${(x0 + x * sx).toFixed(1)},${(y0 - y * sx).toFixed(1)}`).join(' ');
+  svg.append(el('line', { x1: x0, y1: y0, x2: x0 + sx, y2: y0, stroke: '#e3e2dc', 'stroke-dasharray': '3 3' }));
+  svg.append(el('polygon', { points: pts, fill: '#dbe7fb', stroke: '#2a6fdb', 'stroke-width': 1.3 }));
+  const a = aoa * Math.PI / 180, L = 26, ax = 8, ay = y0 + Math.tan(a) * 4;
+  svg.append(el('line', { x1: ax, y1: ay + L * Math.sin(a), x2: ax + L * Math.cos(a), y2: ay, stroke: '#6b6a65', 'stroke-width': 1.3, 'marker-end': 'url(#arr)' }));
+  const defs = el('defs'); const mk = el('marker', { id: 'arr', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
+  mk.append(el('path', { d: 'M0 0L10 5L0 10z', fill: '#6b6a65' })); defs.append(mk); svg.append(defs);
+  svg.append(el('text', { x: 6, y: 112, 'font-size': 11, fill: '#6b6a65' }, `flow at α = ${aoa}°`));
+  const warn = [];
+  if (S) {
+    const b = S.bounds;
+    for (const [k, name] of [['m', 'camber'], ['p', 'camber position'], ['t', 'thickness']])
+      if (params()[k] < b[k][0] || params()[k] > b[k][1]) warn.push(`${name} outside AirfRANS's range ${b[k][0]}–${b[k][1]}`);
+  }
+  $('#rangeWarn').textContent = warn.length ? 'Outside the training data: ' + warn.join(', ') + '. Expect an unreliable answer.' : '';
+  moreSummary();
+}
+function moreSummary() {
+  const d = S && S.designs.find(x => x.id === selectedId), bits = [];
+  if (d && !d.error) bits.push(`#${d.id}: L/D ${d.ld.toFixed(1)}, ${d.flag ? 'flagged' : d.disagreement == null ? 'trust pending' : 'trusted'}`);
+  if ($('#rangeWarn').textContent) bits.push('⚠ outside the training data');
+  if (S && S.optimiser && S.optimiser.running) bits.push('optimiser running');
+  $('#moreSum').textContent = bits.length ? ' · ' + bits.join(' · ') : '';
+  $('#moreSum').classList.toggle('warn', !!$('#rangeWarn').textContent || !!(d && d.flag));
+}
+for (const k of ['m', 'p', 't']) {
+  $('#' + k).addEventListener('input', () => { $('#' + k + 'r').value = $('#' + k).value; renderPreview(); });
+  $('#' + k + 'r').addEventListener('input', () => { $('#' + k).value = $('#' + k + 'r').value; renderPreview(); });
+}
+
+function cfdCommand(d) {
+  return `bash run_airfrans_case.sh --re ${(+d.re).toExponential(2).replace('+', '')} --aoa ${d.aoa} --naca ${d.m},${d.p},${d.t}`;
+}
+function renderResult() {
+  moreSummary();
+  const box = $('#resultBox');
+  const openDetails = box.querySelector('details')?.open;
+  const d = S && S.designs.find(x => x.id === selectedId);
+  if (!d) { box.innerHTML = ''; return; }
+  if (d.error) { box.innerHTML = `<div class="trust flag">${d.naca}: ${escapeHtml(d.error)}</div>`; return; }
+  const trust = checkList(d) + (d.flag ? `<div class="trust flag">Check it in CFD before relying on it.</div>` : '');
+  box.innerHTML = `
+    <div class="sub" style="margin-top:12px">Design #${d.id}, ${d.naca} at Re ${(d.re / 1e6).toFixed(2)} million, α ${d.aoa}°</div>
+    <div class="result">
+      <div class="metric"><div class="v">${d.cl.toFixed(3)}</div><div class="k">Cl</div></div>
+      <div class="metric"><div class="v">${d.cd_counts.toFixed(1)}</div><div class="k">Cd, counts</div></div>
+      <div class="metric"><div class="v">${d.ld.toFixed(1)}</div><div class="k">L/D</div></div>
+    </div>${trust}
+    <div class="row" style="margin-top:8px"><button id="showField">Show its pressure field</button>
+      <button id="showCp">Show its surface pressure</button></div>
+    ${cfdBox(d)}
+    <details class="sub" style="margin-top:6px"><summary>Run it yourself instead</summary>
+      <code class="cmd">${cfdCommand(d)}</code>Finished cases in ~/AirfRANS-OpenFOAM/cases are picked up automatically.</details>`;
+  $('#showField').onclick = () => setTab('field');
+  $('#showCp').onclick = () => setTab('cp');
+  if (openDetails) box.querySelector('details').open = true;
+  wireCfdBox(d);
+}
+// ---------------------------------------------------------------- the three trust checks, shown separately
+const CHECKS = {
+  range: { badge: 'out of range', title: 'Training ranges', cls: 'rangeb' },
+  disagreement: { badge: 'models disagree', title: 'Model agreement', cls: 'flag' },
+  separation: { badge: 'LE separation', title: 'Leading-edge separation', cls: 'flag' },
+};
+function trustBadges(d) {
+  if (d.error) return '';
+  if (d.flag && !d.flags)       // saved before the checks were split; updated once the calibration has run
+    return `<span class="badge flag" title="${escapeHtml(d.flag_reason)}">flagged</span>`;
+  const on = (d.flags || []).map(k => `<span class="badge ${CHECKS[k].cls}" title="${escapeHtml(d.flag_reasons[k])}">${CHECKS[k].badge}</span>`);
+  if (on.length) return on.join('');
+  return S.calibration.state === 'done' ? '<span class="badge okb">trusted</span>'
+    : `<span class="badge pend">${S.calibration.state === 'failed' ? 'not checked' : 'pending'}</span>`;
+}
+function flagLines(d) {
+  if (!d.flag) return '';
+  return Object.values(d.flag_reasons || { x: d.flag_reason }).map(r => `<br>⚠ ${escapeHtml(r)}`).join('');
+}
+function near(v, thr) {     // 2 decimals, or 3 when 2 would round onto the threshold (0.998 against 1)
+  const s = v.toFixed(2);
+  return +s === thr && v !== thr ? v.toFixed(3) : s;
+}
+function checkList(d) {
+  const c = S.calibration, f = d.flag_reasons || {}, ready = c.state === 'done';
+  const row = (k, ok, text) => `<div class="chk ${k} ${ok === null ? 'na' : ok ? 'ok' : 'bad'}">
+    <span class="ico">${ok === null ? '–' : ok ? '✓' : '⚠'}</span>
+    <span><b>${CHECKS[k].title}</b> <span class="what">${escapeHtml(text)}</span></span></div>`;
+  const notYet = c.state === 'failed' ? 'not checked: the calibration failed' : 'waiting for the calibration';
+  return `<div class="checks3">` +
+    row('range', !f.range, f.range ? f.range.replace(/^outside the training ranges: /, 'outside: ') : 'inside AirfRANS\'s ranges') +
+    row('disagreement', ready && d.disagreement != null ? !f.disagreement : null,
+      ready && d.disagreement != null ? `${near(d.disagreement, c.threshold)}× the usual spread${d.disagreement_on ? `, on ${d.disagreement_on}` : ''} (flag above ${c.threshold})` : notYet) +
+    row('separation', ready ? !f.separation : null,
+      ready ? `Stratford risk ${near(d.le_risk, c.physics_threshold)}, ${d.le_risk_side} surface (flag at ${c.physics_threshold})` : notYet) +
+    `</div>`;
+}
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+// ---------------------------------------------------------------- plot
+function nice(span, n = 5) {
+  const raw = span / n, mag = 10 ** Math.floor(Math.log10(raw)), f = raw / mag;
+  return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag;
+}
+function here(d) { return S && d.re === S.settings.re && d.aoa === S.settings.aoa; }
+function bestHere() {
+  const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null);
+  return ok.length ? ok.reduce((a, b) => (b.ld > a.ld ? b : a)) : null;
+}
+function renderPlot() {
+  const svg = $('#plot'); svg.innerHTML = '';
+  $('#tip').style.display = 'none';
+  const W = canvasW(svg), H = plotH(W, W < 560 && upright() ? 1.08 : 0.684), L = 64, R = 24, T = 30, B = 56, pw = W - L - R, ph = H - T - B;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const pts = S.designs.filter(d => here(d) && !d.error);
+  const dsPts = dsVisible();
+  const gridPts = window.STATIC && $('#gridAll') && $('#gridAll').checked
+    ? STATIC.gridAt(S.settings.aoa).filter(r => !STATIC.isOnTable(r)) : [];
+  $('#plotTitle').textContent = `Lift against drag at Re ${(S.settings.re / 1e6).toFixed(2)} million, α ${S.settings.aoa}°`;
+  const nTr = dsPts.filter(c => roleGroup(c.role) === 'train').length, nVa = dsPts.filter(c => c.role === 'val').length;
+  const nOt = dsPts.length - nTr - nVa;
+  $('#dsNote').textContent = !DS.length ? (S.dataset_n === 0 && S.backend.ready ? 'No CFD runs found in airfrans_data/npy_cache.' : '')
+    : !dsPts.length ? '' : `${dsPts.length} CFD runs (${[[nTr, 'training'], [nVa, 'validation'], [nOt, 'other']].filter(x => x[0]).map(x => x[0] + ' ' + x[1]).join(', ')}), ` +
+      ($('#dsAll').checked ? 'at any conditions' : `within ±${+$('#dsDa').value}° and ±${+$('#dsDre').value} million`) +
+      `. Each has its own Re and α (${TOUCH() ? 'tap' : 'hover'} one), so they are a guide only.`;
+  ldLegend(pts, dsPts, gridPts);
+  if (!pts.length && !dsPts.length && !gridPts.length) {
+    svg.append(el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': W < 560 ? 12 : 15 },
+      'No designs at these conditions yet: estimate one, or start the optimiser.'));
+    return;
+  }
+  // axes fitted to the data (the origin is usually far away: drag varies little, lift a lot)
+  const withCfd = pts.filter(d => cfdOf(d).state === 'done' && cfdOf(d).ref_cl != null);
+  const xs = pts.map(d => d.cd_counts).concat(withCfd.map(d => 1e4 * d.cfd.ref_cd), dsPts.map(c => 1e4 * c.cd), gridPts.map(r => r.cd_counts));
+  const ys = pts.map(d => d.cl).concat(withCfd.map(d => d.cfd.ref_cl), dsPts.map(c => c.cl), gridPts.map(r => r.cl));
+  let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const padx = Math.max((x1 - x0) * 0.12, 2), pady = Math.max((y1 - y0) * 0.12, 0.05);
+  x0 -= padx; x1 += padx; y0 -= pady; y1 += pady;
+  const xt = nice(x1 - x0), yt = nice(y1 - y0);
+  x0 = Math.floor(x0 / xt) * xt; x1 = Math.ceil(x1 / xt) * xt; y0 = Math.floor(y0 / yt) * yt; y1 = Math.ceil(y1 / yt) * yt;
+  x0 = Math.max(0, x0);
+  const X = v => L + (v - x0) / (x1 - x0) * pw, Y = v => T + (y1 - v) / (y1 - y0) * ph;
+  const g = el('g');
+  for (let v = x0; v <= x1 + 1e-9; v += xt) {
+    g.append(el('line', { x1: X(v), x2: X(v), y1: T, y2: T + ph, stroke: '#eeede8' }));
+    g.append(el('text', { x: X(v), y: T + ph + 18, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b6a65' }, +v.toFixed(6)));
+  }
+  for (let v = y0; v <= y1 + 1e-9; v += yt) {
+    g.append(el('line', { x1: L, x2: L + pw, y1: Y(v), y2: Y(v), stroke: '#eeede8' }));
+    g.append(el('text', { x: L - 8, y: Y(v) + 4, 'text-anchor': 'end', 'font-size': 12, fill: '#6b6a65' }, +v.toFixed(3)));
+  }
+  g.append(el('rect', { x: L, y: T, width: pw, height: ph, fill: 'none', stroke: '#d9d7cf' }));
+  g.append(el('text', { x: L + pw / 2, y: H - 12, 'text-anchor': 'middle', 'font-size': 13, fill: '#1c1c1a' }, 'Drag coefficient Cd, counts (1 count = 0.0001)'));
+  g.append(el('text', { x: 16, y: T + ph / 2, 'text-anchor': 'middle', 'font-size': 13, fill: '#1c1c1a', transform: `rotate(-90 16 ${T + ph / 2})` }, 'Lift coefficient Cl'));
+  svg.append(g);
+  // lines of constant L/D (Cl = L/D × Cd), clipped to the plot
+  const best = bestHere();
+  const rayLabels = [];
+  const ray = (ld, isBest) => {
+    const k = ld / 1e4;                       // Cl per drag count
+    const a = Math.max(x0, y0 / k), b = Math.min(x1, y1 / k);
+    if (!(k > 0) || a >= b) return;
+    svg.append(el('line', { x1: X(a), y1: Y(k * a), x2: X(b), y2: Y(k * b), stroke: isBest ? '#2a6fdb' : '#d9d7cf',
+      'stroke-dasharray': isBest ? '6 4' : '3 4', 'stroke-width': isBest ? 1.4 : 1 }));
+    if (!isBest) {
+      const atTop = Math.abs(k * b - y1) < 1e-9, lx = X(b) - 4, ly = Y(k * b) + (atTop ? 14 : -6);
+      if (rayLabels.some(([px, py]) => Math.abs(px - lx) < 52 && Math.abs(py - ly) < 14)) return;   // crowded: line only
+      rayLabels.push([lx, ly]);
+      svg.append(el('text', { x: lx, y: ly, 'text-anchor': 'end', 'font-size': 11, fill: '#a8a69f' }, `L/D ${ld}`));
+    }
+  };
+  const ldLo = Math.max(1, y0 / x1 * 1e4), ldHi = y1 / Math.max(x0, 1e-9) * 1e4;
+  if (y1 > 0) {
+    const step = nice(Math.min(ldHi, 400) - ldLo, 5);
+    for (let ld = Math.ceil(ldLo / step) * step; ld <= Math.min(ldHi, 400); ld += step)
+      if (!(best && Math.abs(ld - best.ld) < 0.06 * best.ld)) ray(+ld.toFixed(6), false);
+  }
+  if (best && best.cl > 0) ray(best.ld, true);
+  if (!pts.length) svg.append(el('text', { x: L + pw / 2, y: T + 22, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': 13 },
+    window.STATIC ? 'Click a grey dot, estimate a design, or start the optimiser.' : 'No designs at these conditions yet: estimate one, or start the optimiser.'));
+  // the optimiser's path: each design it accepted as the new best, in order
+  const path = S.designs.filter(d => here(d) && d.accepted_run && d.accepted_run === S.optimiser.run).sort((a, b) => a.id - b.id);
+  if (path.length > 1) svg.append(el('polyline', { points: path.map(d => `${X(d.cd_counts)},${Y(d.cl)}`).join(' '),
+    fill: 'none', stroke: '#2a6fdb', 'stroke-width': 1.2, 'stroke-opacity': .55 }));
+  // read-only version: every precomputed design at this angle, small, under everything else
+  for (const r of gridPts) {
+    const node = el('circle', { cx: X(r.cd_counts), cy: Y(r.cl), r: 2.6, fill: r.flag ? '#ffffff' : '#c9c7bf',
+      stroke: r.flag ? '#e0a19e' : '#a8a69f', 'stroke-width': 0.8, cursor: 'pointer' });
+    node.addEventListener('mousemove', ev => {
+      const box = $('.plotwrap').getBoundingClientRect(), tp = $('#tip');
+      placeTip(tp, ev, box);
+      tp.innerHTML = `<b>${r.naca}</b> (precomputed)<br>Cl ${r.cl.toFixed(3)} · Cd ${r.cd_counts.toFixed(1)} counts · L/D ${r.ld.toFixed(1)}` +
+        (r.flag ? '<br>⚠ flagged: ' + r.flags.map(k => CHECKS[k].badge).join(', ') : '') + '<br><i>click to add it to your table</i>';
+    });
+    node.addEventListener('mouseleave', () => $('#tip').style.display = 'none');
+    node.addEventListener('click', () => pickGrid(r));
+    svg.append(node);
+  }
+  // the CFD runs behind the model, under everything else
+  const tipDs = $('#tip');
+  for (const c of [...dsPts].sort((a, b) => (a.role === 'val') - (b.role === 'val'))) {
+    const r = ROLE[roleOf(c)], x = X(1e4 * c.cd), y = Y(c.cl), flow = flowText(c);
+    const node = marker(r.shape, x, y, 4.2, { fill: r.fill, stroke: r.stroke, 'stroke-width': 1.2, cursor: 'pointer' });
+    node.addEventListener('mousemove', ev => {
+      const box = $('.plotwrap').getBoundingClientRect();
+      placeTip(tipDs, ev, box);
+      tipDs.innerHTML = `<b>${r.title}</b><br>${c.naca} · ${fmtRe(c.re)}, α ${c.aoa.toFixed(2)}°<br>` +
+        `Cl ${c.cl.toFixed(3)} · Cd ${(1e4 * c.cd).toFixed(1)} counts · L/D ${(c.cl / c.cd).toFixed(1)}` +
+        (flow ? `<br>CFD flow: ${escapeHtml(flow)}` : '') + '<br><i>click for its surface pressure</i>';
+    });
+    node.addEventListener('mouseleave', () => tipDs.style.display = 'none');
+    node.addEventListener('click', () => selectCase(c.name));
+    svg.append(node);
+    if (c.name === selectedCase) svg.append(el('circle', { cx: x, cy: y, r: 10, fill: 'none', stroke: '#1c1c1a', 'stroke-width': 1.2, 'pointer-events': 'none' }));
+  }
+  // CFD answers: the dashed link to the surrogate's point goes under the points, the cross over them
+  const links = new Map();
+  for (const d of withCfd) {
+    const sel = d.id === selectedId;
+    const line = el('line', { x1: X(d.cd_counts), y1: Y(d.cl), x2: X(1e4 * d.cfd.ref_cd), y2: Y(d.cfd.ref_cl), stroke: '#1c1c1a',
+      'stroke-width': sel ? 1.6 : 1, 'stroke-dasharray': '3 3', 'stroke-opacity': sel ? 1 : .55 });
+    svg.append(line);
+    links.set(d.id, line);
+  }
+  // points
+  const tip = $('#tip');
+  for (const d of [...pts].sort((a, b) => (best && a.id === best.id) - (best && b.id === best.id))) {
+    const isBest = best && d.id === best.id, isOpt = d.source === 'optimiser', isSens = d.source === 'sensitivity';
+    const fill = d.flag ? '#ffffff' : isBest ? '#2a6fdb' : isOpt ? '#9cc0f0' : isSens ? '#e3e2dc' : '#8f8d87';
+    const stroke = d.flag ? '#c2413b' : isBest ? '#1d55b0' : isOpt ? '#2a6fdb' : isSens ? '#8f8d87' : '#6b6a65';
+    const c = el('circle', { cx: X(d.cd_counts), cy: Y(d.cl), r: isBest ? 7.5 : isSens ? 4.5 : 5.5, fill, stroke, 'stroke-width': d.flag ? 2 : 1.2, cursor: 'pointer' });
+    c.addEventListener('mousemove', ev => {
+      const box = $('.plotwrap').getBoundingClientRect();
+      placeTip(tip, ev, box);
+      tip.innerHTML = `<b>#${d.id} ${d.naca}</b><br>Cl ${d.cl.toFixed(3)} · Cd ${d.cd_counts.toFixed(1)} counts · L/D ${d.ld.toFixed(1)}` +
+        flagLines(d) + (cfdOf(d).state === 'done' ? `<br>CFD: Cl ${d.cfd.ref_cl.toFixed(3)} · Cd ${(1e4 * d.cfd.ref_cd).toFixed(1)} counts → ${VERDICT[d.cfd.verdict].text}` : '');
+    });
+    c.addEventListener('mouseleave', () => tip.style.display = 'none');
+    c.addEventListener('click', () => select(d.id));
+    svg.append(c);
+    if (d.id === selectedId) svg.append(el('circle', { cx: X(d.cd_counts), cy: Y(d.cl), r: 11, fill: 'none', stroke: '#1c1c1a', 'stroke-width': 1.3, 'pointer-events': 'none' }));
+  }
+  // the CFD crosses, labelled with their design's number; hover names the design and compares
+  for (const d of withCfd) {
+    const c = d.cfd, x0p = X(d.cd_counts), y0p = Y(d.cl), x1p = X(1e4 * c.ref_cd), y1p = Y(c.ref_cl);
+    const sel = d.id === selectedId, line = links.get(d.id);
+    const ring = el('circle', { cx: x0p, cy: y0p, r: 11, fill: 'none', stroke: '#1c1c1a', 'stroke-width': 1.3, visibility: 'hidden', 'pointer-events': 'none' });
+    svg.append(ring);
+    svg.append(el('path', { d: `M${x1p - 5} ${y1p - 5}L${x1p + 5} ${y1p + 5}M${x1p - 5} ${y1p + 5}L${x1p + 5} ${y1p - 5}`,
+      stroke: '#1c1c1a', 'stroke-width': sel ? 2.4 : 1.8, 'pointer-events': 'none' }));
+    svg.append(el('text', { x: x1p + 7, y: y1p - 6, 'font-size': 10.5, fill: '#1c1c1a', stroke: '#ffffff', 'stroke-width': 3,
+      'paint-order': 'stroke', 'pointer-events': 'none' }, `#${d.id}`));
+    const hit = el('circle', { cx: x1p, cy: y1p, r: 8, fill: 'transparent', cursor: 'pointer' });
+    const v = VERDICT[c.verdict] || { text: c.verdict || '' };
+    const diff = (a, b, k) => ((a - b) * k).toFixed(k === 1 ? 3 : 1).replace('-', '−');
+    hit.addEventListener('mousemove', ev => {
+      const box = $('.plotwrap').getBoundingClientRect();
+      placeTip(tip, ev, box);
+      tip.innerHTML = `<b>CFD check of #${d.id} ${d.naca}</b>${S.cfd.kind === 'mock' ? ' (mock)' : ''}<br>` +
+        `CFD: Cl ${c.ref_cl.toFixed(3)} · Cd ${(1e4 * c.ref_cd).toFixed(1)} counts · L/D ${(c.ref_cl / c.ref_cd).toFixed(1)}` +
+        (c.ref_is_mean ? ' (average of the last 2,000 iterations: unsteady)' : '') + '<br>' +
+        `Surrogate: Cl ${d.cl.toFixed(3)} · Cd ${d.cd_counts.toFixed(1)} counts · L/D ${d.ld.toFixed(1)}<br>` +
+        `Surrogate − CFD: Cl ${diff(d.cl, c.ref_cl, 1)} (${pctOf(d.cl, c.ref_cl)}), Cd ${diff(d.cd, c.ref_cd, 1e4)} counts (${pctOf(d.cd, c.ref_cd)})<br>` +
+        `Verdict: ${v.text}${c.separation && c.separation !== 'attached' ? ` · CFD flow ${escapeHtml(c.separation)}` : ''}<br><i>click to select #${d.id}</i>`;
+      ring.setAttribute('visibility', 'visible');
+      line.setAttribute('stroke-opacity', 1); line.setAttribute('stroke-width', 1.8);
+    });
+    hit.addEventListener('mouseleave', () => {
+      tip.style.display = 'none';
+      ring.setAttribute('visibility', 'hidden');
+      line.setAttribute('stroke-opacity', sel ? 1 : .55); line.setAttribute('stroke-width', sel ? 1.6 : 1);
+    });
+    hit.addEventListener('click', () => select(d.id));
+    svg.append(hit);
+  }
+  if (best && best.cl > 0) {
+    // to the right of the point if it fits, else to the left, else centred above it, always inside the plot
+    const txt = `${W < 560 ? 'Best' : 'Best trusted'}: ${best.naca}, L/D ${best.ld.toFixed(1)}`, w = txt.length * 7.4;
+    const bx = X(best.cd_counts), by = Y(best.cl);
+    let x = bx + 14, anchor = 'start', y = by - 14;
+    if (bx + 14 + w > L + pw) {
+      if (bx - 14 - w >= L) { x = bx - 14; anchor = 'end'; }
+      else { x = Math.min(Math.max(bx, L + w / 2), L + pw - w / 2); anchor = 'middle'; y = by - 18; }
+    }
+    svg.append(el('text', { x, y, 'text-anchor': anchor, 'font-size': 13,
+      'font-weight': 650, fill: '#2a6fdb', stroke: '#ffffff', 'stroke-width': 4, 'paint-order': 'stroke' }, txt));
+  }
+}
+
+// ---------------------------------------------------------------- table
+const COLS = [
+  ['id', '#'], ['naca', 'Design', 'l'], ['m', 'Camber %'], ['p', 'Position'], ['t', 'Thickness %'],
+  ['re', 'Re (million)'], ['aoa', 'α (°)'], ['cl', 'Cl'], ['cd_counts', 'Cd (counts)'], ['ld', 'L/D'],
+  ['disagreement', 'Disagreement'], ['le_risk', 'Sep. risk'], ['flag', 'Trust', 'l'], ['cfd_v', 'CFD check', 'l'], ['source', 'Source', 'l'], ['seconds', 'Time (s)']];
+function renderTable() {
+  const best = bestHere();
+  let rows = S.designs.filter(d => !$('#onlyHere').checked || here(d));
+  for (const d of rows) d.cfd_v = cfdSort(d);
+  rows.sort((a, b) => {
+    const va = a[sortKey], vb = b[sortKey];
+    if (va == null && vb == null) return 0; if (va == null) return 1; if (vb == null) return -1;
+    return (va > vb ? 1 : va < vb ? -1 : 0) * sortDir;
+  });
+  const fmt = (d, k) => {
+    const v = d[k];
+    if (d.error && ['cl', 'cd_counts', 'ld', 'disagreement', 'le_risk', 'flag'].includes(k)) return '';
+    if (v == null) return k === 'cfd_v' ? '' : '–';
+    switch (k) {
+      case 're': return (v / 1e6).toFixed(2);
+      case 'cl': return v.toFixed(3);
+      case 'cd_counts': return v.toFixed(1);
+      case 'ld': return v.toFixed(1);
+      case 'disagreement': return S.calibration.state === 'done' ? near(v, S.calibration.threshold) : v.toFixed(2);
+      case 'le_risk': return S.calibration.state === 'done' ? near(v, S.calibration.physics_threshold) : v.toFixed(2);
+      case 'flag': return trustBadges(d);
+      case 'cfd_v': return cfdBadge(d);
+      default: return escapeHtml(v);
+    }
+  };
+  let html = '<thead><tr>' + COLS.map(([k, t, a]) =>
+    `<th class="${a || ''}" data-k="${k}">${t}${sortKey === k ? (sortDir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('') + '</tr></thead><tbody>';
+  for (const d of rows) {
+    const cls = [d.id === selectedId ? 'sel' : '', best && d.id === best.id ? 'best' : ''].join(' ');
+    html += `<tr class="${cls}" data-id="${d.id}">` + COLS.map(([k, , a]) =>
+      `<td class="${a || ''} ${k === 'naca' ? 'name' : ''}">${fmt(d, k)}</td>`).join('') + '</tr>';
+    if (d.error) html += `<tr data-id="${d.id}"><td></td><td class="err" colspan="${COLS.length - 1}">${escapeHtml(d.error)}</td></tr>`;
+  }
+  $('#table').innerHTML = html + '</tbody>';
+  $('#table').querySelectorAll('th').forEach(th => th.onclick = () => {
+    const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : (k === 'naca' || k === 'source' ? 1 : -1); sortKey = k; renderTable();
+  });
+  $('#table').querySelectorAll('tbody tr').forEach(tr => tr.onclick = () => select(+tr.dataset.id));
+}
+$('#onlyHere').onchange = renderTable;
+
+function select(id) {
+  selectedId = id;
+  selectedCase = null;
+  const d = S.designs.find(x => x.id === id);
+  if (d) setParams(d);
+  renderPane(); renderTable(); renderResult();
+}
+
+// ---------------------------------------------------------------- tabs
+let tab = 'ld';
+function setTab(name) {
+  tab = name;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  for (const p of ['ld', 'field', 'cp', 'cfd']) $('#pane-' + p).hidden = p !== name;
+  if (S) renderPane();
+}
+document.querySelectorAll('.tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+function renderPane() {
+  if (tab === 'ld') renderPlot();
+  else if (tab === 'field') renderField();
+  else if (tab === 'cfd') renderCfd();
+  else renderCp();
+}
+function fmtRe(re) { return `Re ${(re / 1e6).toFixed(2)} million`; }
+function trustWord(d) {
+  if (d.flag) return 'flagged: ' + (d.flags ? d.flags.map(k => CHECKS[k].badge).join(', ') : d.flag_reason);
+  return d.disagreement == null ? 'trust check pending' : 'trusted';
+}
+
+// ---------------------------------------------------------------- pressure field
+// Diverging map: blue for suction (Cp < 0), white at free-stream pressure (Cp = 0), red up to stagnation (Cp = 1)
+const RDBU = ['#053061', '#2166ac', '#4393c3', '#92c5de', '#d1e5f0', '#f7f7f7', '#fddbc7', '#f4a582', '#d6604d', '#b2182b', '#67001f']
+  .map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)));
+function cmap(n) {
+  n = Math.min(1, Math.max(0, n)) * (RDBU.length - 1);
+  const i = Math.min(RDBU.length - 2, Math.floor(n)), f = n - i;
+  return RDBU[i].map((c, k) => Math.round(c + (RDBU[i + 1][k] - c) * f));
+}
+const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+const fieldCache = new Map();
+let fieldShown = '', lockedScale = null, fieldLoading = '';
+// plot area in the SVG, 2:1 like the grid window, and the SVG's size
+function FW() {
+  const W = canvasW($('#field')), small = W < 560, T = small ? 26 : 30, R = small ? 16 : 26;
+  let L = small ? 44 : 54, PW = W - L - R;
+  const fit = (plotH(W, 10, 0) - T - 108) * 2;      // the 2:1 window, shrunk to fit the screen's height
+  if (PW > fit) { PW = Math.max(300, fit); L = Math.max(L, Math.round((W - PW - R) / 2)); }
+  return { L, T, PW, PH: PW / 2, W, H: Math.round(T + PW / 2 + 108) };
+}
+
+function fieldDesign() {
+  const ok = d => d && !d.error;
+  const sel = S.designs.find(x => x.id === selectedId);
+  if (ok(sel)) return sel;
+  return bestHere() || [...S.designs].reverse().find(ok) || null;
+}
+function scaleFor(f) {
+  // colour range: the field's own range, ignoring the most extreme 0.02% (a few stray nodes)
+  const v = f.values, fin = [];
+  for (let i = 0; i < v.length; i++) if (!Number.isNaN(v[i])) fin.push(v[i]);
+  fin.sort((a, b) => a - b);
+  let lo = Math.min(-0.05, fin[Math.floor(fin.length * 0.0002)]), hi = Math.max(0.05, fin[fin.length - 1]);
+  const step = nice(hi - lo, 16);
+  lo = Math.floor(lo / step - 1e-9) * step; hi = Math.ceil(hi / step - 1e-9) * step;   // whole bands at both ends
+  return { lo, hi, step, min: fin[0], max: fin[fin.length - 1] };
+}
+const normOf = sc => v => v < 0 ? 0.5 * (1 - Math.max(v, sc.lo) / sc.lo) : 0.5 + 0.5 * Math.min(v, sc.hi) / sc.hi;
+function bandColour(sc) {
+  const norm = normOf(sc), lut = new Map();
+  return v => {
+    const k = Math.floor(v / sc.step);
+    if (!lut.has(k)) lut.set(k, cmap(norm(Math.min(sc.hi, Math.max(sc.lo, (k + 0.5) * sc.step)))));
+    return lut.get(k);
+  };
+}
+async function loadField(d) {
+  const key = `${d.id}|${d.created}`;
+  if (fieldCache.has(key)) return fieldCache.get(key);
+  const r = await fetch(`/api/field/${d.id}`);
+  if (!r.ok) throw new Error('The field could not be loaded.');
+  const q = new Uint16Array(await r.arrayBuffer()), m = d.field, values = new Float32Array(q.length);
+  for (let i = 0; i < q.length; i++) values[i] = q[i] === 65535 ? NaN : m.vmin + q[i] / 65534 * (m.vmax - m.vmin);
+  const f = { meta: m, values };
+  fieldCache.set(key, f);
+  return f;
+}
+function fieldOptions() {
+  const sel = $('#fieldSel'), d0 = fieldDesign();
+  const list = [...S.designs].filter(d => !d.error).reverse();
+  const html = list.map(d => `<option value="${d.id}"${d0 && d.id === d0.id ? ' selected' : ''}>#${d.id} ${d.naca}, ` +
+    `Re ${(d.re / 1e6).toFixed(2)} M, α ${d.aoa}°${d.flag ? ' (flagged)' : ''}</option>`).join('');
+  if (sel.dataset.html !== html) { sel.innerHTML = html; sel.dataset.html = html; }
+}
+$('#fieldSel').onchange = () => select(+$('#fieldSel').value);
+$('#lockScale').onchange = () => { lockedScale = null; fieldShown = ''; renderField(); };
+
+async function renderField() {
+  fieldOptions();
+  const d = fieldDesign(), svg = $('#field');
+  $('#fieldMsg').innerHTML = ''; $('#fieldFlag').textContent = '';
+  if (!d) {
+    svg.innerHTML = ''; $('#fieldTitle').textContent = 'Pressure coefficient';
+    $('#fieldSub').textContent = '';
+    $('#fieldMsg').innerHTML = '<div class="empty">No designs yet: estimate one to see its pressure field.</div>';
+    fieldShown = ''; return;
+  }
+  $('#fieldTitle').textContent = `Pressure coefficient around ${d.naca} at ${fmtRe(d.re)}, α ${d.aoa}°`;
+  const n = S.backend.members;
+  const src = S.backend.kind === 'mock' ? 'mock model: an inviscid panel method, not the surrogate'
+    : `surrogate prediction, mean of ${n ? `the ${n} models` : "the ensemble's models"}`;
+  $('#fieldSub').textContent = `#${d.id} · Cl ${d.cl.toFixed(3)} · Cd ${d.cd_counts.toFixed(1)} counts · L/D ${d.ld.toFixed(1)} · ` +
+    `${trustWord(d)} · ${src}` + (d.cp_min != null ? ` · lowest Cp on the surface ${d.cp_min.toFixed(2)}` : '');
+  if (d.flag) $('#fieldFlag').innerHTML = Object.values(d.flag_reasons || { x: d.flag_reason }).map(r => `⚠ ${escapeHtml(r)}`).join('<br>') +
+    '<br>Treat this field with caution.';
+  if (!d.field) {
+    svg.innerHTML = ''; fieldShown = '';
+    $('#fieldMsg').innerHTML = `<div class="empty">This design was scored before the app kept pressure fields.<br><br>
+      <button id="recompute">Score it again with its pressure field</button></div>`;
+    $('#recompute').disabled = S.status.evaluating || S.optimiser.running || S.sensitivity.running;
+    $('#recompute').onclick = () => api('/api/evaluate', { m: d.m, p: d.p, t: d.t, re: d.re, aoa: d.aoa, force: true }).catch(e => say(e.message));
+    return;
+  }
+  const key = `${d.id}|${d.created}|${$('#lockScale').checked}`;
+  if (key === fieldShown || key === fieldLoading) return;
+  fieldLoading = key;
+  let f;
+  try { f = await loadField(d); } catch (e) { fieldLoading = ''; $('#fieldMsg').textContent = e.message; return; }
+  fieldLoading = '';
+  if (fieldDesign() !== d && fieldDesign()?.id !== d.id) return;     // the selection moved on while loading
+  let sc = scaleFor(f);
+  if ($('#lockScale').checked) { if (lockedScale) sc = { ...lockedScale, min: sc.min, max: sc.max }; else lockedScale = sc; }
+  drawField(d, f, sc);
+  fieldShown = key;
+}
+
+function drawField(d, f, sc) {
+  const { L, T, PW, PH, W, H } = FW(), m = f.meta, svg = $('#field');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const X = x => L + (x - m.x0) / (m.x1 - m.x0) * PW, Y = y => T + (m.y1 - y) / (m.y1 - m.y0) * PH;
+  // the colour image (grid row 0 is the bottom of the window)
+  const cv = document.createElement('canvas'); cv.width = m.nx; cv.height = m.ny;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(m.nx, m.ny), colour = bandColour(sc);
+  for (let r = 0; r < m.ny; r++) {
+    const src = (m.ny - 1 - r) * m.nx;
+    for (let c = 0; c < m.nx; c++) {
+      const v = f.values[src + c], o = (r * m.nx + c) * 4;
+      if (Number.isNaN(v)) { img.data[o + 3] = 0; continue; }
+      const col = colour(v);
+      img.data[o] = col[0]; img.data[o + 1] = col[1]; img.data[o + 2] = col[2]; img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  svg.innerHTML = '';
+  svg.append(el('rect', { x: L, y: T, width: PW, height: PH, fill: '#d9d7cf' }));
+  const im = el('image', { x: L, y: T, width: PW, height: PH, preserveAspectRatio: 'none' });
+  im.setAttribute('href', cv.toDataURL('image/png'));
+  svg.append(im);
+  // airfoil outline and chord axes
+  const poly = naca(d.m, d.p, d.t, 160).map(([x, y]) => `${X(x).toFixed(2)},${Y(y).toFixed(2)}`).join(' ');
+  svg.append(el('polygon', { points: poly, fill: '#d9d7cf', stroke: '#1c1c1a', 'stroke-width': 1, 'pointer-events': 'none' }));
+  svg.append(el('rect', { x: L, y: T, width: PW, height: PH, fill: 'none', stroke: '#a8a69f' }));
+  for (let x = m.x0; x <= m.x1 + 1e-9; x += 0.25) {
+    const major = Math.abs(x * 2 - Math.round(x * 2)) < 1e-9;
+    svg.append(el('line', { x1: X(x), x2: X(x), y1: T + PH, y2: T + PH + (major ? 5 : 3), stroke: '#6b6a65' }));
+    if (major) svg.append(el('text', { x: X(x), y: T + PH + 18, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b6a65' }, String(+x.toFixed(2)).replace('-', '−')));
+  }
+  for (let y = m.y0; y <= m.y1 + 1e-9; y += 0.25) {
+    svg.append(el('line', { x1: L - 5, x2: L, y1: Y(y), y2: Y(y), stroke: '#6b6a65' }));
+    svg.append(el('text', { x: L - 8, y: Y(y) + 4, 'text-anchor': 'end', 'font-size': 12, fill: '#6b6a65' }, String(+y.toFixed(2)).replace('-', '−')));
+  }
+  svg.append(el('text', { x: L + PW / 2, y: T + PH + 36, 'text-anchor': 'middle', 'font-size': 12.5, fill: '#1c1c1a' }, 'x / chord'));
+  svg.append(el('text', { x: L, y: T - 10, 'text-anchor': 'middle', 'font-size': 12.5, fill: '#1c1c1a' }, 'y / chord'));
+  // free-stream direction
+  const a = d.aoa * Math.PI / 180, ax = X(-0.44), ay = Y(0.36), len = 62;
+  const defs = el('defs'), mk = el('marker', { id: 'farr', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto' });
+  mk.append(el('path', { d: 'M0 0L10 5L0 10z', fill: '#1c1c1a' })); defs.append(mk); svg.append(defs);
+  svg.append(el('line', { x1: ax, y1: ay, x2: ax + len * Math.cos(a), y2: ay - len * Math.sin(a), stroke: '#1c1c1a', 'stroke-width': 1.6, 'marker-end': 'url(#farr)' }));
+  svg.append(el('text', { x: ax, y: ay + 20, 'font-size': 12, fill: '#1c1c1a', stroke: '#fff', 'stroke-width': 3, 'paint-order': 'stroke' }, `free stream, α = ${d.aoa}°`));
+  drawColourbar(svg, sc);
+  // hover readout
+  const tip = $('#ftip');
+  im.addEventListener('mousemove', ev => {
+    const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+    const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+    const ix = Math.floor((p.x - L) / PW * m.nx), iy = Math.floor((T + PH - p.y) / PH * m.ny);
+    if (ix < 0 || iy < 0 || ix >= m.nx || iy >= m.ny) { tip.style.display = 'none'; return; }
+    const v = f.values[iy * m.nx + ix], x = m.x0 + (ix + 0.5) / m.nx * (m.x1 - m.x0), y = m.y0 + (iy + 0.5) / m.ny * (m.y1 - m.y0);
+    const box = $('#fieldWrap').getBoundingClientRect();
+    placeTip(tip, ev, box);
+    tip.innerHTML = `x/c ${x.toFixed(3)}, y/c ${y.toFixed(3)}<br>` + (Number.isNaN(v) ? 'inside the airfoil' : `<b>Cp ${v.toFixed(2)}</b>`);
+  });
+  im.addEventListener('mouseleave', () => tip.style.display = 'none');
+}
+
+function drawColourbar(svg, sc) {
+  const { L, T, PW, PH } = FW(), side = Math.min(110, PW * 0.22), y0 = T + PH + 70, h = 14, x0 = L + side, w = PW - 2 * side, norm = normOf(sc);
+  const P = v => x0 + norm(v) * w;
+  svg.append(el('text', { x: x0 + w / 2, y: y0 - 9, 'text-anchor': 'middle', 'font-size': 13, 'font-weight': 650, fill: '#1c1c1a' }, 'Pressure coefficient, Cp'));
+  for (let k = Math.floor(sc.lo / sc.step); k * sc.step < sc.hi; k++) {
+    const a = Math.max(sc.lo, k * sc.step), b = Math.min(sc.hi, (k + 1) * sc.step);
+    svg.append(el('rect', { x: P(a), y: y0, width: Math.max(0.5, P(b) - P(a)) + 0.4, height: h,
+      fill: rgb(cmap(norm(Math.min(sc.hi, Math.max(sc.lo, (k + 0.5) * sc.step))))) }));
+  }
+  if (sc.min < sc.lo - 1e-9)        // values below the scale: a triangle, as matplotlib's "extend"
+    svg.append(el('path', { d: `M${x0} ${y0}L${x0 - 10} ${y0 + h / 2}L${x0} ${y0 + h}z`, fill: rgb(cmap(0)) }));
+  svg.append(el('rect', { x: x0, y: y0, width: w, height: h, fill: 'none', stroke: '#6b6a65', 'stroke-width': 0.8 }));
+  // ticks on band edges, 0 first and then outwards, skipping any that would crowd a label already drawn
+  const ticks = [], drawn = [];
+  for (let k = Math.ceil(sc.lo / sc.step - 1e-9); k * sc.step <= sc.hi + 1e-9; k++) ticks.push(k * sc.step);
+  for (const v of ticks.sort((a, b) => Math.abs(a) - Math.abs(b) || a - b)) {
+    const x = P(v);
+    if (drawn.some(u => Math.abs(u - x) < 34)) continue;
+    drawn.push(x);
+    svg.append(el('line', { x1: x, x2: x, y1: y0 + h, y2: y0 + h + 4, stroke: '#6b6a65' }));
+    svg.append(el('text', { x, y: y0 + h + 17, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b6a65' }, String(+v.toFixed(3)).replace('-', '−')));
+  }
+  svg.append(el('text', { x: x0 - 16, y: y0 + 11, 'text-anchor': 'end', 'font-size': 12, fill: '#6b6a65' }, 'suction'));
+  svg.append(el('text', { x: x0 + w + 8, y: y0 + 11, 'font-size': 12, fill: '#6b6a65' }, 'pressure'));
+}
+
+// ---------------------------------------------------------------- the CFD runs behind the model
+let DS = [], dsLoaded = -1, selectedCase = null;
+const ROLE = {
+  train: { label: 'training', title: 'Training CFD run', fill: '#cfe5df', stroke: '#3f7a6e', shape: 'square' },
+  extra: { label: 'training (targeted run)', title: 'Training CFD run (a targeted run)', fill: '#cfe5df', stroke: '#3f7a6e', shape: 'square' },
+  val: { label: 'validation', title: 'Validation CFD run', fill: '#f5c66b', stroke: '#9a6a00', shape: 'diamond' },
+  excluded: { label: 'excluded from training', title: 'CFD run excluded from training', fill: '#ffffff', stroke: '#8f8d87', shape: 'square' },
+  other: { label: 'not used by this model', title: 'CFD run not used by this model', fill: '#ffffff', stroke: '#8f8d87', shape: 'square' },
+  targeted: { label: 'separation study', title: 'Separation study: a CFD run this model was not trained on', fill: '#f6d6d3', stroke: '#b23a34', shape: 'triangle' },
+};
+// a targeted CFD run this model never trained on gets its own look: it is where the separation study lives
+const roleOf = c => ((c.targeted && c.role === 'other') || c.role === 'excluded' ? 'targeted' : c.role);   // the outlier started the study
+const flowText = c => (c.separation ? sepText(c.separation) : '') + (c.unsteady ? (c.separation ? ', ' : '') + 'unsteady: the CFD never settled' : '');
+const roleGroup = r => (r === 'train' || r === 'extra') ? 'train' : r === 'val' ? 'val' : 'other';
+async function loadDataset() {
+  if (!S || S.dataset_n === dsLoaded) return;
+  try { DS = (await api('/api/dataset')).cases || []; dsLoaded = S.dataset_n; renderPane(); } catch (e) { /* next poll */ }
+}
+function dsVisible() {
+  const da = +$('#dsDa').value, dre = +$('#dsDre').value * 1e6, all = $('#dsAll').checked;
+  const show = { train: $('#dsTrain').checked, val: $('#dsVal').checked, other: $('#dsOther').checked };
+  const checked = new Set(S.designs.map(d => cfdOf(d).case).filter(Boolean));   // drawn as the design's CFD cross
+  return DS.filter(c => show[roleGroup(c.role)] && !checked.has(c.name) &&
+    (all || (Math.abs(c.aoa - S.settings.aoa) <= da + 1e-9 && Math.abs(c.re - S.settings.re) <= dre + 1)));
+}
+function marker(shape, x, y, s, attrs) {
+  if (shape === 'triangle') { const k = s * 1.35; return el('path', { d: `M${x} ${y - k}L${x + k} ${y + k * 0.8}L${x - k} ${y + k * 0.8}Z`, ...attrs }); }
+  if (shape === 'diamond') { const k = s * 1.4; return el('path', { d: `M${x} ${y - k}L${x + k} ${y}L${x} ${y + k}L${x - k} ${y}Z`, ...attrs }); }
+  if (shape === 'cross') return el('path', { d: `M${x - s} ${y - s}L${x + s} ${y + s}M${x - s} ${y + s}L${x + s} ${y - s}`, fill: 'none', ...attrs });
+  if (shape === 'square') return el('rect', { x: x - s, y: y - s, width: 2 * s, height: 2 * s, ...attrs });
+  return el('circle', { cx: x, cy: y, r: s, ...attrs });
+}
+function legendHtml(items) {
+  return items.map(([shape, fill, stroke, label]) => {
+    const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('width', 14); svg.setAttribute('height', 14);
+    svg.append(marker(shape, 7, 7, shape === 'circle' ? 5 : 4.5, { fill, stroke, 'stroke-width': shape === 'cross' ? 1.8 : 1.4 }));
+    return `<span class="lg">${svg.outerHTML}${label}</span>`;
+  }).join('');
+}
+['dsTrain', 'dsVal', 'dsOther', 'dsAll', 'dsDa', 'dsDre'].forEach(id => $('#' + id).addEventListener('input', () => S && renderPlot()));
+const DS_MODES = { near: [1, 1, 0, 0], trval: [1, 1, 0, 1], study: [0, 0, 1, 1], all: [1, 1, 1, 1], none: [0, 0, 0, 0] };
+const DS_BOXES = ['dsTrain', 'dsVal', 'dsOther', 'dsAll'];
+function syncDsMode() {
+  const now = DS_BOXES.map(id => +$('#' + id).checked);
+  const hit = Object.entries(DS_MODES).find(([k, v]) => v.every((x, i) => x === now[i] || (i === 3 && k === 'none')));
+  $('#dsMode').value = hit ? hit[0] : 'custom';
+  $('#dsMode option[value=custom]').hidden = !!hit;
+}
+$('#dsMode').addEventListener('change', () => {
+  const v = DS_MODES[$('#dsMode').value];
+  if (v) DS_BOXES.forEach((id, i) => { $('#' + id).checked = !!v[i]; });
+  syncDsMode();
+  if (S) renderPlot();
+});
+DS_BOXES.forEach(id => $('#' + id).addEventListener('input', syncDsMode));
+function selectCase(name) {
+  selectedCase = name;
+  setTab('cp');
+}
+
+// ---------------------------------------------------------------- surface pressure
+const surfCache = new Map();
+let cpShown = '', cpLoading = '';
+async function getJSON(url) {
+  const r = await fetch(url);
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((j && j.error) || r.statusText);
+  return j;
+}
+function cpTarget() {
+  if (selectedCase) { const c = DS.find(x => x.name === selectedCase); if (c) return { kind: 'case', c, key: 'c:' + c.name }; }
+  const d = fieldDesign();
+  return d ? { kind: 'design', d, key: `d:${d.id}|${d.created}|${cfdOf(d).state === 'done' ? 'cfd' : ''}` } : null;
+}
+function cpOptions() {
+  const sel = $('#cpSel'), t = cpTarget();
+  const cur = t ? (t.kind === 'case' ? 'c:' + t.c.name : 'd:' + t.d.id) : '';
+  const des = [...S.designs].filter(d => !d.error).reverse();
+  const grp = (label, list) => list.length ? `<optgroup label="${label}">` + list.map(c =>
+    `<option value="c:${c.name}"${cur === 'c:' + c.name ? ' selected' : ''}>${c.naca}, Re ${(c.re / 1e6).toFixed(2)} M, α ${c.aoa.toFixed(1)}°</option>`).join('') + '</optgroup>' : '';
+  const byAoa = r => DS.filter(c => roleGroup(c.role) === r).sort((a, b) => a.aoa - b.aoa);
+  const html = (des.length ? '<optgroup label="Your designs">' + des.map(d =>
+      `<option value="d:${d.id}"${cur === 'd:' + d.id ? ' selected' : ''}>#${d.id} ${d.naca}, Re ${(d.re / 1e6).toFixed(2)} M, α ${d.aoa}°</option>`).join('') + '</optgroup>' : '')
+    + grp('Validation CFD runs', byAoa('val')) + grp('Training CFD runs', byAoa('train'))
+    + grp('Separation study: targeted CFD runs', DS.filter(c => roleOf(c) === 'targeted').sort((a, b) => a.cd - b.cd));
+  if (sel.dataset.html !== html) { sel.innerHTML = html; sel.dataset.html = html; }
+}
+$('#cpSel').onchange = () => {
+  const v = $('#cpSel').value;
+  if (v.startsWith('c:')) { selectedCase = v.slice(2); renderCp(); }
+  else { selectedCase = null; select(+v.slice(2)); }
+};
+
+async function renderCp() {
+  cpOptions();
+  const t = cpTarget();
+  $('#cpMsg').innerHTML = ''; $('#cpFlag').textContent = '';
+  if (!t) {
+    $('#cpPlot').innerHTML = ''; $('#cpLegend').innerHTML = ''; $('#cpTitle').textContent = 'Surface pressure'; $('#cpSub').textContent = '';
+    $('#cpMsg').innerHTML = '<div class="empty">No designs yet: estimate one, or click a CFD run on the lift-against-drag plot.</div>';
+    cpShown = ''; return;
+  }
+  if (t.key === cpShown || t.key === cpLoading) return;
+  if (t.kind === 'design') {
+    const d = t.d;
+    $('#cpTitle').textContent = `Surface pressure on ${d.naca} at ${fmtRe(d.re)}, α ${d.aoa}°`;
+    if (!d.surface) {
+      // scored before the app kept surface pressure: offer to score it again, and show the CFD check meanwhile
+      $('#cpPlot').innerHTML = ''; $('#cpLegend').innerHTML = '';
+      $('#cpSub').textContent = `#${d.id} · ${trustWord(d)}`;
+      $('#cpMsg').innerHTML = `<div class="sub" style="margin-top:8px">The surrogate's surface pressure was not kept for this design
+        (scored before this version). <button id="cpRecompute">Score it again</button></div>`;
+      $('#cpRecompute').disabled = S.status.evaluating || S.optimiser.running;
+      $('#cpRecompute').onclick = () => api('/api/evaluate', { m: d.m, p: d.p, t: d.t, re: d.re, aoa: d.aoa, force: true }).catch(e => say(e.message));
+      cpShown = t.key;
+      if (cfdOf(d).state === 'done') {
+        try {
+          const cfd = surfCache.get(t.key + 'c') || await getJSON(`/api/surface/${d.id}_cfd`); surfCache.set(t.key + 'c', cfd);
+          if (cpTarget()?.key === t.key) drawCp([{ label: S.cfd.kind === 'mock' ? 'CFD check (mock)' : 'CFD check', color: '#1c1c1a', s: cfd }]);
+        } catch (e) { /* nothing to draw */ }
+      }
+      return;
+    }
+    cpLoading = t.key;
+    let pred, cfd = null;
+    try {
+      pred = surfCache.get(t.key + 'p') || await getJSON(`/api/surface/${d.id}`); surfCache.set(t.key + 'p', pred);
+    } catch (e) { cpLoading = ''; $('#cpMsg').textContent = e.message; return; }
+    let cfdNote = '';
+    if (cfdOf(d).state === 'done') {      // the CFD check's surface pressure, read from its case if not saved yet
+      try { cfd = surfCache.get(t.key + 'c') || await getJSON(`/api/surface/${d.id}_cfd`); surfCache.set(t.key + 'c', cfd); }
+      catch (e) { cfdNote = ` (its surface pressure could not be read: ${e.message})`; }
+    }
+    cpLoading = '';
+    if (cpTarget()?.key !== t.key) return renderCp();
+    const c = cfdOf(d), n = S.backend.members;
+    $('#cpSub').textContent = `#${d.id} · surrogate Cl ${d.cl.toFixed(3)}, Cd ${d.cd_counts.toFixed(1)} counts` +
+      (c.state === 'done' ? ` · CFD${S.cfd.kind === 'mock' ? ' (mock)' : ''} Cl ${c.ref_cl.toFixed(3)}, Cd ${(1e4 * c.ref_cd).toFixed(1)} counts${cfdNote}`
+        : ` · not checked in CFD${c.state ? ` (${c.state})` : ''}`) +
+      ` · ${trustWord(d)}`;
+    if (d.flag) $('#cpFlag').innerHTML = Object.values(d.flag_reasons || { x: d.flag_reason }).map(r => `⚠ ${escapeHtml(r)}`).join('<br>');
+    drawCp([{ label: S.backend.kind === 'mock' ? 'Mock model (panel method)' : `Surrogate, mean of ${n || 'the'} models`, color: '#2a6fdb', s: pred, band: true },
+            ...(cfd ? [{ label: S.cfd.kind === 'mock' ? 'CFD check (mock)' : `CFD check${c.ref_is_mean ? ', last iteration (the run was unsteady)' : ''}`, color: '#1c1c1a', s: cfd }] : [])]);
+    cpShown = t.key;
+  } else {
+    const c = t.c, r = ROLE[roleOf(c)];
+    $('#cpTitle').textContent = `Surface pressure on ${c.naca} at ${fmtRe(c.re)}, α ${c.aoa.toFixed(2)}°`;
+    $('#cpFlag').innerHTML = `<span class="sub">${r.title}.</span>`;
+    $('#cpSub').textContent = S.backend.kind === 'mock' ? 'Loading the CFD...' : 'Loading the CFD and predicting it with the surrogate (a few seconds)...';
+    cpLoading = t.key;
+    let det;
+    try { det = surfCache.get(t.key) || await getJSON(`/api/case/${encodeURIComponent(c.name)}`); surfCache.set(t.key, det); }
+    catch (e) { cpLoading = ''; $('#cpSub').textContent = ''; $('#cpPlot').innerHTML = ''; $('#cpLegend').innerHTML = ''; $('#cpMsg').textContent = e.message; return; }
+    cpLoading = '';
+    if (cpTarget()?.key !== t.key) return renderCp();
+    const n = S.backend.members;
+    let sub = `${c.name} · CFD Cl ${c.cl.toFixed(3)}, Cd ${(1e4 * c.cd).toFixed(1)} counts`;
+    if (det.pred) {
+      sub += ` · surrogate Cl ${det.cl_pred.toFixed(3)}, Cd ${(1e4 * det.cd_pred).toFixed(1)} counts` +
+        (det.disagreement != null ? ` · trust check: ${det.flags.length ? 'flagged (' + det.flags.map(k => CHECKS[k].badge).join(', ') + ')' : 'trusted'}` : '');
+    } else sub += ' · mock mode: the surrogate is not run on archive cases';
+    if (flowText(c)) sub += ` · CFD flow: ${flowText(c)}`;
+    $('#cpSub').textContent = sub;
+    if (c.role === 'train' || c.role === 'extra') $('#cpFlag').innerHTML = '<span class="sub">Training CFD run: the model was trained on this case, so agreement here is expected; validation cases are the fair test.</span>';
+    if (roleOf(c) === 'targeted') $('#cpFlag').innerHTML = '<span class="sub">Separation study: the model was not trained on this run, and its training data held no case that separates on the lower surface (the one such case was excluded). Compare its prediction with the CFD.</span>';
+    drawCp([...(det.pred ? [{ label: `Surrogate, mean of ${n || 'the'} models`, color: '#2a6fdb', s: det.pred, band: true }] : []),
+            { label: 'CFD', color: '#1c1c1a', s: det.cfd }]);
+    cpShown = t.key;
+  }
+}
+
+function drawCp(series) {
+  const svg = $('#cpPlot'); svg.innerHTML = '';
+  $('#cptip').style.display = 'none';
+  const W = canvasW(svg), PH = Math.max(160, plotH(W, W < 560 && upright() ? 0.78 : 0.47, 170)), L = 64, R = 20, T = 16, H = T + PH + 154, pw = W - L - R;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const parts = s => [[0, s.n_upper], [s.n_upper, s.x.length]];
+  let lo = 0, hi = 1;
+  for (const se of series) se.s.cp.forEach((v, i) => {
+    const sd = se.band && se.s.std ? se.s.std[i] : 0;
+    lo = Math.min(lo, v - sd); hi = Math.max(hi, v + sd);
+  });
+  const yt = nice(hi - lo, 6);
+  lo = Math.floor(lo / yt) * yt; hi = Math.ceil(hi / yt) * yt;
+  const X = v => L + (v + 0.02) / 1.04 * pw, Y = v => T + (v - lo) / (hi - lo) * PH;     // suction (Cp < 0) up
+  for (let v = lo; v <= hi + 1e-9; v += yt) {
+    svg.append(el('line', { x1: L, x2: L + pw, y1: Y(v), y2: Y(v), stroke: Math.abs(v) < 1e-9 ? '#c9c7bf' : '#eeede8' }));
+    svg.append(el('text', { x: L - 8, y: Y(v) + 4, 'text-anchor': 'end', 'font-size': 12, fill: '#6b6a65' }, String(+v.toFixed(3)).replace('-', '−')));
+  }
+  for (let v = 0; v <= 1 + 1e-9; v += 0.1) {
+    svg.append(el('line', { x1: X(v), x2: X(v), y1: T, y2: T + PH, stroke: '#f2f1ec' }));
+    svg.append(el('text', { x: X(v), y: T + PH + 17, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b6a65' }, +v.toFixed(1)));
+  }
+  svg.append(el('rect', { x: L, y: T, width: pw, height: PH, fill: 'none', stroke: '#d9d7cf' }));
+  svg.append(el('text', { x: L + pw / 2, y: T + PH + 36, 'text-anchor': 'middle', 'font-size': 12.5, fill: '#1c1c1a' }, 'x / chord'));
+  const yl = el('text', { x: 16, y: T + PH / 2, 'text-anchor': 'middle', 'font-size': 12.5, fill: '#1c1c1a', transform: `rotate(-90 16 ${T + PH / 2})` }, 'Pressure coefficient Cp (suction up)');
+  svg.append(yl);
+  // spread bands, then lines: upper surface solid, lower dashed
+  for (const se of series) {
+    if (!se.band || !se.s.std) continue;
+    for (const [a, b] of parts(se.s)) {
+      const up = [], dn = [];
+      for (let i = a; i < b; i++) { up.push(`${X(se.s.x[i]).toFixed(1)},${Y(se.s.cp[i] - se.s.std[i]).toFixed(1)}`); dn.push(`${X(se.s.x[i]).toFixed(1)},${Y(se.s.cp[i] + se.s.std[i]).toFixed(1)}`); }
+      svg.append(el('polygon', { points: up.concat(dn.reverse()).join(' '), fill: se.color, 'fill-opacity': 0.16, stroke: 'none' }));
+    }
+  }
+  for (const se of series) parts(se.s).forEach(([a, b], k) => {
+    const pts = [];
+    for (let i = a; i < b; i++) pts.push(`${X(se.s.x[i]).toFixed(1)},${Y(se.s.cp[i]).toFixed(1)}`);
+    svg.append(el('polyline', { points: pts.join(' '), fill: 'none', stroke: se.color, 'stroke-width': 1.7 }));
+  });
+  // the section, to scale along x (squeezed vertically if thick)
+  const ref = series[series.length - 1].s, top = T + PH + 58;
+  const ymax = Math.max(...ref.y.map(Math.abs), 0.01), sy = Math.min(pw / 1.04, 34 / ymax);
+  const yc = top + 30;
+  svg.append(el('polygon', { points: ref.x.map((x, i) => `${X(x).toFixed(1)},${(yc - ref.y[i] * sy).toFixed(1)}`).join(' '), fill: '#e9e8e3', stroke: '#6b6a65', 'stroke-width': 1 }));
+  svg.append(el('text', { x: L + pw, y: yc + 34, 'text-anchor': 'end', 'font-size': 11, fill: '#a8a69f' },
+    sy < pw / 1.04 - 1 ? 'section, vertical scale compressed' : 'section, to scale'));
+  // legend
+  $('#cpLegend').innerHTML = series.map(se => `<span class="lg"><svg width="26" height="12"><line x1="1" y1="6" x2="25" y2="6" stroke="${se.color}" stroke-width="2"/></svg>${escapeHtml(se.label)}</span>`).join('') +
+    (series.some(se => se.band && se.s.std) ? '<span class="lg"><svg width="18" height="12"><rect x="1" y="1" width="16" height="10" fill="#2a6fdb" fill-opacity=".16"/></svg>Spread across the models (±1 standard deviation)</span>' : '');
+  // hover: a vertical guide and the values at that chord position
+  const guide = el('line', { y1: T, y2: T + PH, stroke: '#1c1c1a', 'stroke-opacity': 0.3, visibility: 'hidden' });
+  svg.append(guide);
+  const hit = el('rect', { x: L, y: T, width: pw, height: PH, fill: 'transparent' });
+  svg.append(hit);
+  const tip = $('#cptip');
+  const at = (s, a, b, x) => { let best = -1, bd = 1e9; for (let i = a; i < b; i++) { const dd = Math.abs(s.x[i] - x); if (dd < bd) { bd = dd; best = i; } } return best; };
+  hit.addEventListener('mousemove', ev => {
+    const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+    const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+    const x = (p.x - L) / pw * 1.04 - 0.02;
+    if (x < 0 || x > 1) { tip.style.display = 'none'; guide.setAttribute('visibility', 'hidden'); return; }
+    guide.setAttribute('x1', X(x)); guide.setAttribute('x2', X(x)); guide.setAttribute('visibility', 'visible');
+    const rows = series.map(se => {
+      const iu = at(se.s, 0, se.s.n_upper, x), il = at(se.s, se.s.n_upper, se.s.x.length, x);
+      const f = i => i < 0 ? '–' : se.s.cp[i].toFixed(2).replace('-', '−') + (se.band && se.s.std ? ` ± ${se.s.std[i].toFixed(2)}` : '');
+      return `${escapeHtml(se.label)}: upper ${f(iu)}, lower ${f(il)}`;
+    });
+    const box = $('#cpWrap').getBoundingClientRect();
+    placeTip(tip, ev, box);
+    tip.innerHTML = `<b>x/c ${x.toFixed(3)}</b><br>` + rows.join('<br>');
+  });
+  hit.addEventListener('mouseleave', () => { tip.style.display = 'none'; guide.setAttribute('visibility', 'hidden'); });
+}
+
+async function pickGrid(rec) {
+  try {
+    await api('/api/evaluate', { m: rec.m, p: rec.p, t: rec.t });
+    S = await api('/api/state'); shownVersion = S.version;
+    const d = S.designs.find(x => x.key === rec.key);
+    if (d) select(d.id); else renderAll();
+  } catch (e) { say(e.message); }
+}
+// Read-only site: run the 5 models on the selected section's saved mesh, in this browser, and compare
+let browserBusy = false;
+async function browserRun() {
+  if (browserBusy) return;
+  const { m, p, t } = params(), rec = STATIC.selected(m, p, t);
+  const box = $('#browserBox');
+  box.hidden = false;
+  if (!rec) { box.textContent = 'This section was not precomputed, so it has no saved mesh.'; return; }
+  browserBusy = true; $('#browserRun').disabled = true;
+  try { await api('/api/evaluate', { m: rec.m, p: rec.p, t: rec.t }); } catch (e) { /* the run below still works */ }
+  box.innerHTML = `<b>${escapeHtml(rec.naca)} in your browser</b><div class="progress"><div id="brBar"></div></div><div class="sub" id="brMsg"></div>`;
+  try {
+    const res = await STATIC.runInBrowser(rec, (frac, msg) => {
+      $('#brBar').style.width = `${(100 * frac).toFixed(1)}%`; $('#brMsg').textContent = msg;
+    });
+    const dCl = Math.abs(res.cl - rec.cl), dCd = Math.abs(res.cd - rec.cd) * 1e4;
+    const same = dCl < 5e-4 && dCd < 0.05;
+    const row = (k, a, b) => `<tr><td class="l">${k}</td><td>${a}</td><td>${b}</td></tr>`;
+    const dis = r => (r == null ? '–' : `${r.toFixed(1)}× usual`);
+    box.innerHTML = `<b>${escapeHtml(rec.naca)}: the 5 models ran in your browser</b>
+      <div class="sub">${res.seconds.toFixed(1)} s on ${res.workers} thread${res.workers === 1 ? '' : 's'}: 5 models × 4 graphs of
+        24,000 of the section's ${res.nodes.toLocaleString('en')} mesh nodes, no server involved.</div>
+      <table class="mini wide"><tr><th class="l"></th><th>Browser</th><th>Precomputed</th></tr>
+        ${row('Cl', res.cl.toFixed(4), rec.cl.toFixed(4))}
+        ${row('Cd, counts', (1e4 * res.cd).toFixed(2), (1e4 * rec.cd).toFixed(2))}
+        ${row('L/D', res.ld.toFixed(1), rec.ld.toFixed(1))}
+        ${row('Models disagree', dis(res.disagreement), dis(rec.disagreement))}
+        ${row('Lowest Cp', res.cp_min.toFixed(2), rec.cp_min != null ? rec.cp_min.toFixed(2) : '–')}</table>
+      <div class="${same ? 'match' : 'nomatch'}" style="margin-top:6px">${same
+        ? 'Same answer: the precomputed numbers are this model run on this mesh.'
+        : `They differ by ${dCl.toFixed(4)} in Cl and ${dCd.toFixed(2)} drag counts.`}</div>`;
+  } catch (e) {
+    box.innerHTML = `<span class="err">Could not run the model here: ${escapeHtml(e.message)}.</span>`;
+  }
+  browserBusy = false; $('#browserRun').disabled = false;
+}
+function staticSetup() {
+  const g = STATIC.info(), A = g.axes, step = v => (v.length > 1 ? v[1] - v[0] : 1);
+  const uniform = v => v.every((x, i) => i === 0 || Math.abs(x - v[i - 1] - step(v)) < 1e-9);
+  for (const k of ['m', 'p', 't']) for (const id of [k, k + 'r']) {
+    const e = $('#' + id); e.min = Math.min(...A[k]); e.max = Math.max(...A[k]); e.step = uniform(A[k]) ? step(A[k]) : 0.1;
+  }
+  $('#quit').style.display = 'none';
+  $('#re').disabled = true;
+  if (uniform(g.aoas)) { $('#aoa').step = step(g.aoas); $('#aoa').min = Math.min(...g.aoas); $('#aoa').max = Math.max(...g.aoas); }
+  const reText = `Re ${+(g.re / 1e6).toFixed(2)} million`, one = g.aoas.length === 1;
+  if (one) {     // one operating point: no inputs, just say which
+    $('.cond').style.display = 'none';      // the inputs stay in the page, hidden
+    const fixed = document.createElement('span');
+    fixed.className = 'fixedcond';
+    fixed.textContent = `${reText} · α ${g.aoas[0]}°, the wing's design point`;
+    $('.cond').after(fixed);
+  }
+  const note = document.createElement('div');
+  note.className = 'staticnote';
+  note.innerHTML = `<details${window.matchMedia('(min-width: 1100px) and (min-height: 700px)').matches ? ' open' : ''}><summary><b>Read-only version:</b> answers computed in advance, nothing runs on a server.</summary>
+    The GNN surrogate's answers were computed in advance for ${g.designs.length} NACA 4-digit
+    sections (camber ${A.m[0]}–${A.m[A.m.length - 1]}%, camber position ${A.p[0]}–${A.p[A.p.length - 1]} tenths, thickness
+    ${A.t.join(', ')}%) at ${reText} and α ${g.aoas.join(', ')}°. A design snaps to the nearest one; the
+    optimiser searches the same grid. The CFD checks and CFD runs shown are real. ` +
+    (one ? `Here most sections keep attached flow, but thick or strongly cambered ones start to separate at the trailing edge` +
+    (g.train_near ? `. The model learned from ${g.train_total ? g.train_total + ' ' : ''}CFD runs spread over all angles and Reynolds numbers, ` +
+      `${g.train_near[String(g.aoas[0])]} of them within 2° and 0.5 million of this point` : '') +
+    `: where the flow changes character it is less sure, the trust check flags those sections, and the CFD checks tab shows which flags were right.`
+      : g.aoas.some(a => a >= 12) ? 'At 12° and 15° the flow starts to separate at the trailing edge.' : '') +
+    ` <b>Separation study</b> in the CFD-runs menu of the lift-against-drag plot brings up the
+    targeted CFD runs at about −4°, where the flow separates on the lower surface and some runs never settle: a regime this model
+    was not trained on.` +
+    (g.graphs ? ` Each model here sees ${g.graphs.count} fixed graphs of ${g.graphs.nodes.toLocaleString('en')} mesh nodes per design;
+    the desktop app uses every node, so its numbers can differ slightly.` : '') + '</details>';
+  $('main').prepend(note);
+  if (STATIC.canRunModel()) {
+    $('#browserRun').hidden = false;
+    $('#browserRun').onclick = browserRun;
+  }
+  const opt = $('#optIntro');
+  if (opt) opt.textContent += ' Here it steps through the precomputed grid.';
+  const csvLink = document.querySelector('a[href="/api/designs.csv"]');
+  csvLink.querySelector('button').textContent = 'Copy table as CSV';
+  csvLink.addEventListener('click', ev => { ev.preventDefault(); STATIC.csv(); });
+  const lab = document.createElement('label');
+  lab.innerHTML = '<input type="checkbox" id="gridAll" checked> all precomputed designs';
+  $('.dspanel').prepend(lab);
+  $('#gridAll').addEventListener('input', () => renderPlot());
+  document.querySelector('.row.limits').style.display = 'none';
+  $('#retrainBtn').style.display = 'none';
+  $('#cfdScan').style.display = 'none';
+}
+function ldLegend(pts, dsPts, gridPts = []) {
+  const items = [];
+  if (gridPts.length) items.push(['circle', '#c9c7bf', '#a8a69f', 'precomputed designs (click to add)']);
+  const has = f => pts.some(f);
+  const best = bestHere();
+  if (has(d => !d.flag && d.source !== 'optimiser' && d.source !== 'sensitivity' && !(best && d.id === best.id))) items.push(['circle', '#8f8d87', '#6b6a65', 'yours']);
+  if (has(d => !d.flag && d.source === 'optimiser' && !(best && d.id === best.id))) items.push(['circle', '#9cc0f0', '#2a6fdb', 'optimiser']);
+  if (has(d => !d.flag && d.source === 'sensitivity')) items.push(['circle', '#e3e2dc', '#8f8d87', 'sensitivity runs (earlier)']);
+  if (best) items.push(['circle', '#2a6fdb', '#1d55b0', 'best trusted']);
+  if (has(d => d.flag)) items.push(['circle', '#ffffff', '#c2413b', 'flagged']);
+  if (has(d => cfdOf(d).state === 'done')) items.push(['cross', 'none', '#1c1c1a', "CFD check of a design"]);
+  const roles = new Set(dsPts.map(c => c.role));
+  if (roles.has('train') || roles.has('extra')) items.push(['square', ROLE.train.fill, ROLE.train.stroke, 'CFD run, training']);
+  if (roles.has('val')) items.push(['diamond', ROLE.val.fill, ROLE.val.stroke, 'CFD run, validation']);
+  const kinds = new Set(dsPts.map(roleOf));
+  if (kinds.has('targeted')) items.push(['triangle', ROLE.targeted.fill, ROLE.targeted.stroke, 'CFD run, separation study (not used by this model)']);
+  if (kinds.has('other') || kinds.has('excluded')) items.push(['square', '#ffffff', '#8f8d87', 'CFD run, not used by this model']);
+  $('#ldLegend').innerHTML = legendHtml(items);
+}
+
+// ---------------------------------------------------------------- CFD checks
+const VERDICT = {
+  warranted: { text: 'flag warranted', cls: 'okb', long: 'Flag warranted' },
+  'false alarm': { text: 'false alarm', cls: 'rangeb', long: 'False alarm' },
+  missed: { text: 'missed', cls: 'flag', long: 'Missed by the trust check' },
+  confirmed: { text: 'confirmed', cls: 'okb', long: 'Trusted, and the CFD agrees' },
+  pending: { text: 'verdict pending', cls: 'pend', long: 'Verdict once the trust check is calibrated' },
+};
+const cfdOf = d => d.cfd || {};
+const signed = (v, n) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(n);
+const pctOf = (a, b) => Math.abs(b) < 1e-9 ? '–' : signed(100 * (a - b) / Math.abs(b), 1) + '%';   // relative to the CFD
+const fmtMin = m => m < 1 ? 'under a minute' : `${Math.round(m)} min`;
+function sepText(s) {      // scan_separation.py's labels, in words
+  if (!s || s === 'attached') return s || '?';
+  const where = { LE: 'from the leading edge', mid: 'from mid-chord', TE: 'near the trailing edge' };
+  return 'separated: ' + s.split(' + ').map(p => { const [side, w] = p.split(' '); return `${side} surface ${where[w] || w}`; }).join(' and ');
+}
+function cfdMinutes(d) { return Math.abs(d.aoa) > 10 ? 160 : 80; }   // 40,000 iterations above 10°, 20,000 below
+function cfdProgress(c) {
+  if (c.state === 'converting') return { frac: 1, text: 'converting the result and reading the wall shear stress' };
+  if (!c.iteration || !c.end_iter) return { frac: 0, text: c.stage || 'starting' };
+  const frac = Math.min(1, c.iteration / c.end_iter), el = (S.now - (c.started || S.now)) / 60;
+  const eta = frac > 0.02 ? Math.max(0, el / frac - el) : null;
+  return { frac, text: `${c.stage}: iteration ${c.iteration.toLocaleString('en')} of ${c.end_iter.toLocaleString('en')}` +
+    `, ${fmtMin(el)} so far` + (eta != null && c.stage === 'solving' ? `, about ${fmtMin(eta)} to go` : '') };
+}
+function cfdBadge(d) {
+  const c = cfdOf(d);
+  if (!c.state) return '';
+  if (c.state === 'done') {
+    const v = VERDICT[c.verdict] || { text: c.verdict, cls: 'pend' };
+    return `<span class="badge ${v.cls}" title="${escapeHtml(c.verdict_why || '')}">${v.text}</span>`;
+  }
+  if (c.state === 'running' || c.state === 'converting')
+    return `<span class="badge pend">CFD ${Math.round(100 * cfdProgress(c).frac)}%</span>`;
+  if (c.state === 'failed') return `<span class="badge flag" title="${escapeHtml(c.message || '')}">CFD failed</span>`;
+  return `<span class="badge pend">${c.state}</span>`;
+}
+function cfdSort(d) {
+  const c = cfdOf(d);
+  return c.state === 'done' ? ({ missed: 0, 'false alarm': 1, warranted: 2, confirmed: 3 }[c.verdict] ?? 4) : c.state ? 5 : null;
+}
+function queuedAhead(d) {
+  const c = cfdOf(d);
+  return S.designs.filter(x => ['queued', 'running', 'converting'].includes(cfdOf(x).state) && x.id !== d.id &&
+    (cfdOf(x).state !== 'queued' || cfdOf(x).queued_at < c.queued_at)).length;
+}
+function cfdBox(d) {
+  const c = cfdOf(d), mock = S.cfd.kind === 'mock';
+  const dur = mock ? 'about half a minute, mock' : `about ${cfdMinutes(d)} min`;
+  if ((!c.state || c.state === 'cancelled') && window.STATIC)
+    return `<div class="cfdbox"><span class="sub">Not checked in CFD. CFD checks need the full app with OpenFOAM;
+      this read-only version shows the checks already done (see the CFD checks tab).</span></div>`;
+  if (!c.state || c.state === 'cancelled')
+    return `<div class="cfdbox"><div class="row"><button id="cfdQueue">Check it in CFD</button>
+      <span class="sub">${dur}; runs in the background, one design at a time</span></div></div>`;
+  if (c.state === 'queued')
+    return `<div class="cfdbox"><div class="row"><b>Queued for CFD</b><span class="sub">${queuedAhead(d)} ahead of it</span>
+      <div class="spacer"></div><button id="cfdCancel">Cancel</button></div></div>`;
+  if (c.state === 'running' || c.state === 'converting') {
+    const p = cfdProgress(c);
+    return `<div class="cfdbox"><div class="row"><b>Running in CFD</b><div class="spacer"></div>
+      ${c.state === 'running' ? '<button id="cfdCancel">Cancel</button>' : ''}</div>
+      <div class="progress"><div style="width:${(100 * p.frac).toFixed(1)}%"></div></div><div class="sub">${escapeHtml(p.text)}</div></div>`;
+  }
+  if (c.state === 'failed')
+    return `<div class="cfdbox"><div class="trust flag">CFD failed: ${escapeHtml(c.message || '')}</div>
+      <div class="row" style="margin-top:6px"><button id="cfdQueue">Try again</button></div></div>`;
+  // done
+  const v = VERDICT[c.verdict] || { long: c.verdict, cls: 'pend' };
+  const cdC = 1e4 * c.ref_cd, ld = c.ref_cl / c.ref_cd;
+  const dif = (a, b, n) => `${signed(a - b, n)} <span class="sub">(${pctOf(a, b)})</span>`;
+  const rows = [['Cl', d.cl.toFixed(3), c.ref_cl.toFixed(3), dif(d.cl, c.ref_cl, 3)],
+    ['Cd, counts', d.cd_counts.toFixed(1), cdC.toFixed(1), dif(d.cd_counts, cdC, 1)],
+    ['L/D', d.ld.toFixed(1), ld.toFixed(1), dif(d.ld, ld, 1)]];
+  const checks = Object.entries(c.checks || {}).map(([k, r]) =>
+    `<div class="chk ${r === 'warranted' ? 'ok' : r === 'missed' ? 'bad' : 'bad range'}"><span class="ico">${r === 'warranted' ? '✓' : '✗'}</span>
+     <span><b>${CHECKS[k].badge}</b> <span class="what">${r === 'missed' ? 'did not fire, but should have' : r}</span></span></div>`).join('');
+  const settle = c.status === 'not converged'
+    ? `The CFD did not settle (lift swings ±${(c.cl_swing ?? 0).toFixed(3)}, drag ±${(1e4 * (c.cd_swing ?? 0)).toFixed(1)} counts over the last 2,000 iterations): likely unsteady. Compared with its average over those iterations.`
+    : 'The CFD settled.';
+  return `<div class="cfdbox">
+    <div class="row"><b>CFD check</b><span class="badge ${v.cls}">${v.long}</span></div>
+    <div class="sub" style="margin:4px 0 6px">${escapeHtml(c.verdict_why || '')}</div>
+    <table class="mini"><tr><th></th><th>Surrogate</th><th>CFD${mock ? ' (mock)' : ''}</th><th>Difference</th></tr>
+      ${rows.map(r => `<tr><td class="l">${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join('')}</table>
+    <div class="sub" style="font-size:11.5px;margin-top:2px">Difference: surrogate − CFD, and in brackets relative to the CFD.</div>
+    ${checks ? `<div class="checks3">${checks}</div>` : ''}
+    <div class="sub" style="margin-top:6px">CFD flow: ${escapeHtml(sepText(c.separation))}. ${settle}
+      From ${escapeHtml(c.source || '')}${c.case ? `: ${escapeHtml(c.case)}` : ''}.</div></div>`;
+}
+function wireCfdBox(d) {
+  const q = $('#cfdQueue'), x = $('#cfdCancel');
+  if (q) q.onclick = () => api('/api/cfd/queue', { id: d.id }).catch(e => say(e.message));
+  if (x) x.onclick = () => {
+    if (cfdOf(d).state === 'running' && !confirm(`Stop the CFD run of ${d.naca}? Its progress is lost.`)) return;
+    api('/api/cfd/cancel', { id: d.id }).catch(e => say(e.message));
+  };
+}
+
+// Every flagged design with no CFD check yet, on the read-only site's grid or in your table: the to-do list
+// for CFD. Queuing scores a grid design here first (the grid has its own table), then adds it to the queue.
+function renderFlagged() {
+  const F = S.flagged, q = S.flagq || {}, isStatic = S.cfd.kind === 'static';
+  $('#flagQueueRow').style.display = isStatic || !F ? 'none' : '';
+  if (!F) { $('#flagSummary').textContent = ''; $('#flagList').innerHTML = ''; return; }
+  const sc = F.site_conditions, at = sc ? ` at Re ${+(sc.re / 1e6).toFixed(2)} million, α ${sc.aoas.join(', ')}°` : '';
+  const site = F.site_total ? `${F.site} of them on the read-only site's grid${at} (${F.site_total} flagged there in all)` : '';
+  $('#flagSummary').innerHTML = isStatic
+    ? `Of the ${F.site_total} designs on this site that the trust check flags, ${F.site_total - F.count} ${F.site_total - F.count === 1 ? 'has' : 'have'}
+       been checked in CFD so far. ${F.count ? 'Still to check, strongest flags first:' : ''}`
+    : !F.count ? 'Every flagged design has a CFD check, done or queued.'
+    : `${F.count} flagged design${F.count === 1 ? ' has' : 's have'} no CFD check yet${site ? ': ' + site : ''}. Queuing one that is not in
+       your table scores it here first (about 20 s), then adds it to the queue below. Export the site again once the checks
+       have finished to publish them.`;
+  $('#flagQueue').disabled = !!q.running || !F.count || !S.backend.ready;
+  $('#flagMsg').textContent = q.message || '';
+  $('#flagStop').hidden = !q.running;
+  $('#flagList').innerHTML = !F.items.length ? '' :
+    `<table class="mini wide"><tr><th class="l">Design</th><th class="l">Conditions</th><th>Cl</th><th>Cd</th><th>L/D</th>
+      <th class="l">Flags</th><th class="l">Where</th></tr>` +
+    F.items.map(d => `<tr><td class="l">${escapeHtml(d.naca)}</td><td class="l">${(d.re / 1e6).toFixed(2)} M, ${d.aoa}°</td>
+      <td>${d.cl.toFixed(3)}</td><td>${d.cd_counts.toFixed(1)}</td><td>${d.ld == null ? '–' : d.ld.toFixed(1)}</td>
+      <td class="l">${(d.flags || []).map(k => `<span class="badge ${CHECKS[k].cls}" title="${escapeHtml((d.flag_reasons || {})[k] || '')}">${CHECKS[k].badge}</span>`).join('')}
+        ${d.disagreement ? `<span class="sub">×${d.disagreement.toFixed(1)}</span>` : ''}</td>
+      <td class="l">${d.where === 'site' ? 'site' : 'your table'}</td></tr>`).join('') + '</table>' +
+    (F.count > F.items.length ? `<div class="sub" style="margin-top:4px">and ${F.count - F.items.length} more.</div>` : '');
+}
+$('#flagStop').onclick = () => api('/api/stop', {}).catch(e => say(e.message));
+$('#flagQueue').onclick = () => {
+  const n = Math.max(1, Math.min(100, Math.round(+$('#flagN').value || 5)));
+  api('/api/cfd/queue_flagged', { n }).catch(e => say(e.message));
+};
+
+function renderCfd() {
+  const done = S.designs.filter(d => cfdOf(d).state === 'done' && !d.error);
+  const fl = done.filter(d => d.flag), nf = done.filter(d => !d.flag);
+  const n = v => done.filter(d => d.cfd.verdict === v).length;
+  const lim = S.settings.limits || { cd_counts: 5, cl: 0.05 };
+  if (document.activeElement !== $('#limCd') && document.activeElement !== $('#limCl')) {
+    $('#limCd').value = lim.cd_counts; $('#limCl').value = lim.cl;
+  }
+  $('#cfdSummary').innerHTML = !done.length
+    ? `No design checked in CFD yet. Select one and press <b>Check it in CFD</b> under its result: the app runs the
+       full OpenFOAM case, brings the answer back and says whether the trust check was right.`
+    : `${done.length} design${done.length === 1 ? '' : 's'} checked in CFD. Of the ${fl.length} flagged, <b>${n('warranted')}</b>
+       ${n('warranted') === 1 ? 'was' : 'were'} rightly flagged and <b>${n('false alarm')}</b> ${n('false alarm') === 1 ? 'was a false alarm' : 'were false alarms'}.
+       Of the ${nf.length} trusted, <b>${n('confirmed')}</b> ${n('confirmed') === 1 ? 'was' : 'were'} confirmed and
+       <b>${n('missed')}</b> ${n('missed') === 1 ? 'was' : 'were'} missed.`;
+  // two-by-two, then per check
+  const cell = (v, cls) => `<td class="big"><span class="badge ${VERDICT[v].cls}">${VERDICT[v].text}</span><br><b>${n(v)}</b></td>`;
+  let html = `<table class="mini grid2"><tr><th></th><th>Surrogate wrong, or CFD separates at the leading edge</th><th>Surrogate right</th></tr>
+    <tr><td class="l"><b>Flagged</b></td>${cell('warranted')}${cell('false alarm')}</tr>
+    <tr><td class="l"><b>Trusted</b></td>${cell('missed')}${cell('confirmed')}</tr></table>`;
+  const per = Object.keys(CHECKS).map(k => {
+    const cnt = v => done.filter(d => d.cfd.checks && d.cfd.checks[k] === v).length;
+    const w = cnt('warranted'), f = cnt('false alarm');
+    return `<tr><td class="l">${CHECKS[k].badge}</td><td>${w + f}</td><td>${w}</td><td>${f}</td><td>${k === 'range' ? '–' : cnt('missed')}</td></tr>`;
+  }).join('');
+  html += `<table class="mini" style="margin-top:12px"><tr><th class="l">Check</th><th>Fired, then checked</th><th>Warranted</th>
+    <th>False alarms</th><th>Missed</th></tr>${per}</table>
+    <div class="sub" style="margin-top:6px">"Models disagree" and "out of range" are warranted when the surrogate was wrong;
+    "LE separation" when the CFD's wall shear stress runs backwards over more than 5% of the chord, starting before 30% chord.
+    Missed: the check did not fire, but the surrogate was wrong (models disagree) or the CFD separates there (LE separation).</div>`;
+  $('#cfdTables').innerHTML = html;
+  renderFlagged();
+  // queue
+  const active = S.designs.filter(d => ['queued', 'running', 'converting', 'failed'].includes(cfdOf(d).state))
+    .sort((a, b) => (cfdOf(a).queued_at || 0) - (cfdOf(b).queued_at || 0));
+  $('#cfdQueueList').innerHTML = !active.length ? '<div class="sub">Nothing queued.</div>' :
+    `<table class="mini wide"><tr><th class="l">Design</th><th class="l">Conditions</th><th class="l">Trust</th><th class="l">State</th><th></th></tr>` +
+    active.map(d => {
+      const c = cfdOf(d), p = ['running', 'converting'].includes(c.state) ? cfdProgress(c) : null;
+      return `<tr data-id="${d.id}"><td class="l">#${d.id} ${d.naca}</td><td class="l">${fmtRe(d.re)}, α ${d.aoa}°</td>
+        <td class="l">${trustBadges(d)}</td>
+        <td class="l">${p ? `<div class="progress slim"><div style="width:${(100 * p.frac).toFixed(1)}%"></div></div>${escapeHtml(p.text)}`
+          : c.state === 'failed' ? `<span class="err">${escapeHtml(c.message || 'failed')}</span>` : `queued, ${queuedAhead(d)} ahead`}</td>
+        <td>${['queued', 'running'].includes(c.state) ? `<button data-cancel="${d.id}">Cancel</button>` : ''}</td></tr>`;
+    }).join('') + '</table>';
+  $('#cfdQueueList').querySelectorAll('[data-cancel]').forEach(b => b.onclick = ev => {
+    ev.stopPropagation();
+    const d = S.designs.find(x => x.id === +b.dataset.cancel);
+    if (cfdOf(d).state === 'running' && !confirm(`Stop the CFD run of ${d.naca}? Its progress is lost.`)) return;
+    api('/api/cfd/cancel', { id: d.id }).catch(e => say(e.message));
+  });
+  // checked designs
+  const rows = [...done].sort((a, b) => cfdSort(a) - cfdSort(b) || b.id - a.id);
+  $('#cfdDone').innerHTML = !rows.length ? '' :
+    `<table class="mini wide"><tr><th class="l">Design</th><th class="l">Conditions</th><th class="l">Trust</th><th>Cl sur.</th><th>Cl CFD</th>
+      <th>Cd sur.</th><th>Cd CFD</th><th>ΔCd</th><th class="l">CFD flow</th><th class="l">Verdict</th></tr>` +
+    rows.map(d => {
+      const c = d.cfd;
+      return `<tr data-id="${d.id}" class="${d.id === selectedId ? 'sel' : ''}"><td class="l">#${d.id} ${d.naca}</td>
+        <td class="l">${(d.re / 1e6).toFixed(2)} M, ${d.aoa}°</td><td class="l">${trustBadges(d)}</td>
+        <td>${d.cl.toFixed(3)}</td><td>${c.ref_cl.toFixed(3)}</td><td>${d.cd_counts.toFixed(1)}</td><td>${(1e4 * c.ref_cd).toFixed(1)}</td>
+        <td>${(d.cd_counts - 1e4 * c.ref_cd).toFixed(1).replace('-', '−')}</td>
+        <td class="l">${escapeHtml(c.separation || '')}${c.status === 'not converged' ? ', unsteady' : ''}</td><td class="l">${cfdBadge(d)}</td></tr>`;
+    }).join('') + '</table>';
+  document.querySelectorAll('#cfdDone tr[data-id], #cfdQueueList tr[data-id]').forEach(tr => tr.onclick = () => select(+tr.dataset.id));
+  // training
+  const tc = S.cfd.train_counts;
+  $('#cfdTrain').innerHTML = S.cfd.kind === 'static'
+    ? 'In the full app, each design checked in CFD is converted and listed for retraining the model.'
+    : S.cfd.kind === 'mock'
+    ? 'Mock mode: nothing is converted or added to training.'
+    : `Checked cases are converted into <code>airfrans_data/Dataset</code> and listed in <code>${escapeHtml(S.cfd.train_list)}</code>` +
+      (tc ? ` (${tc[0]} settled case${tc[0] === 1 ? '' : 's'}${tc[1] ? `, ${tc[1]} unsettled one${tc[1] === 1 ? '' : 's'} commented out` : ''})` : '') +
+      ', for <code>airfrans_gnn.py --extra-train</code>.';
+  $('#retrainBox').innerHTML = S.cfd.retrain ? `<pre class="cmd">${escapeHtml(S.cfd.retrain)}</pre>
+    <div class="sub">Trains a new 5-model ensemble with these cases added (as long as your earlier ensembles took), calibrates its
+    trust check on the validation cases, then opens the designer on it. Your current ensemble is not changed.</div>` : '';
+  $('#cfdWhere').textContent = S.cfd.kind === 'static' ? 'Read-only version: these are the CFD checks done with the full app (OpenFOAM, about 80 minutes each).'
+    : S.cfd.kind === 'mock' ? 'Mock mode: the "CFD" is made up from the mock model, to try the loop.'
+    : `The app runs CFD in ${S.cfd.workdir}. Finished cases in ${S.cfd.user_cases} that match a design are imported too (that folder is only read).`;
+  $('#cfdMsg').textContent = S.cfd.message || '';
+}
+$('#limApply').onclick = () => api('/api/cfd/limits', { cd_counts: +$('#limCd').value, cl: +$('#limCl').value }).catch(e => say(e.message));
+$('#cfdScan').onclick = () => api('/api/cfd/scan', {}).catch(e => say(e.message));
+$('#retrainBtn').onclick = () => api('/api/cfd/retrain', {}).catch(e => say(e.message));
+
+// ---------------------------------------------------------------- status and controls
+function renderStatus() {
+  const b = S.backend, cal = S.calibration, o = S.optimiser, st = S.status;
+  const chip = $('#modelChip');
+  chip.textContent = b.error ? 'Model: not available' : `Model: ${b.name}${b.detail ? ' (' + b.detail + ')' : ''}`;
+  chip.className = 'chip ' + (b.error ? 'bad' : b.kind === 'mock' ? 'warn' : b.ready ? 'ok' : '');
+  const tc = $('#trustChip');
+  tc.textContent = { pending: 'Trust check: waiting', running: 'Trust check: calibrating', done: 'Trust check: on', failed: 'Trust check: off' }[cal.state];
+  tc.title = cal.state === 'done' ? `Disagreement and Stratford flags, calibration from ${cal.source}` : '';
+  tc.className = 'chip ' + (cal.state === 'done' ? 'ok' : cal.state === 'failed' ? 'bad' : 'warn');
+  const bb = $('#backendBanner');
+  if (b.error) { bb.style.display = 'block'; bb.textContent = `The surrogate could not start: ${b.error}\n\nTo try the app without it: python3 designer.py --mock`; }
+  else bb.style.display = 'none';
+  if (S.last_error) { $('#errText').textContent = S.last_error; $('#errBanner').style.display = 'block'; }
+  else $('#errBanner').style.display = 'none';
+  const busy = st.evaluating || o.running || S.sensitivity.running;
+  $('#dot').className = 'dot' + (busy || st.busy ? ' busy' : '');
+  $('#statusText').textContent = st.text + (busy ? ` (${Math.round(st.elapsed)} s)` : '');
+  $('#evaluate').disabled = !b.ready || busy;
+  $('#optimise').disabled = !b.ready || busy;
+  $('#stop').disabled = !o.running;
+  $('#applyCond').disabled = busy;
+  $('#evalHint').textContent = !b.ready ? '' : st.evaluating && !o.running && !S.sensitivity.running ? 'Running…' : '';
+  $('#bar').style.width = o.budget ? `${Math.min(100, 100 * o.evals / o.budget)}%` : '0';
+  $('#optMsg').textContent = o.message ? `${o.running ? `${o.evals} of ${o.budget} new designs. ` : ''}${o.message}` : '';
+  const times = S.designs.filter(d => !d.error && d.seconds).slice(-8).map(d => d.seconds);
+  const avg = times.length ? times.reduce((a, b) => a + b) / times.length : null;
+  $('#eta').textContent = avg ? `≈ ${Math.max(1, Math.round(avg * (+$('#budget').value) / 60))} min at ${avg.toFixed(0)} s per design` : '';
+  if (!condTouched) { $('#re').value = (S.settings.re / 1e6).toFixed(2); $('#aoa').value = S.settings.aoa; }
+}
+function renderAll() {
+  renderStatus(); renderPreview(); renderPane(); renderTable(); renderResult();
+}
+
+$('#evaluate').onclick = async () => {
+  try { await api('/api/evaluate', params()); pendingSelect = params(); } catch (e) { say(e.message); }
+};
+let pendingSelect = null;
+$('#optimise').onclick = async () => {
+  try { await api('/api/optimise', { budget: +$('#budget').value }); } catch (e) { say(e.message); }
+};
+$('#stop').onclick = () => api('/api/stop', {}).catch(e => say(e.message));
+$('#dismiss').onclick = () => api('/api/dismiss', {}).catch(() => {});
+$('#re').oninput = $('#aoa').oninput = () => { condTouched = true; };
+$('#applyCond').onclick = async () => {
+  try { await api('/api/settings', { re: +$('#re').value * 1e6, aoa: +$('#aoa').value }); condTouched = false; selectedId = null; }
+  catch (e) { say(e.message); }
+};
+$('#budget').oninput = () => S && renderStatus();
+$('#quit').onclick = async () => {
+  if (!confirm('Stop the designer? Your designs are saved.')) return;
+  await api('/api/quit', {}).catch(() => {});
+  document.body.innerHTML = '<p style="padding:40px;font-size:16px">The designer has stopped. You can close this window.</p>';
+};
+
+async function poll() {
+  try {
+    const s = await api('/api/state');
+    const first = S === null;
+    S = s;
+    if (first) {
+      const b = S.bounds;
+      for (const k of ['m', 'p', 't']) { $('#' + k + 'r').min = b[k][0]; $('#' + k + 'r').max = b[k][1]; }
+      setParams({ m: 2, p: 4, t: 12 });
+      if (window.STATIC) staticSetup();
+    }
+    if (s.dataset_n !== dsLoaded) loadDataset();
+    if (s.version !== shownVersion) {
+      shownVersion = s.version;
+      if (pendingSelect) {   // select the design just estimated, once it appears
+        const d = [...S.designs].reverse().find(x => here(x) && x.m === pendingSelect.m && x.p === pendingSelect.p && x.t === pendingSelect.t);
+        if (d) { selectedId = d.id; pendingSelect = null; }
+      }
+      renderAll();
+    } else renderStatus();
+  } catch (e) {
+    $('#statusText').textContent = 'Lost contact with the designer. Is it still running?';
+    $('#dot').className = 'dot';
+  }
+  setTimeout(poll, 1000);
+}
+poll();
+</script>
+</body>
+</html>
