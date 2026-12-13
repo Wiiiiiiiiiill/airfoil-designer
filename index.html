@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
+<meta name="app-version" content="1.1">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -21,6 +22,9 @@
            border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
   header h1 { font-size: 17px; margin: 0 8px 0 0; font-weight: 650; display: flex; align-items: center; gap: 9px; }
   header h1 .logo { height: 24px; width: auto; flex: none; }
+  header h1 .ttl { display: flex; flex-direction: column; line-height: 1.15; }
+  header h1 .ver { font-size: 11px; font-weight: 400; color: var(--muted); letter-spacing: .01em; }
+  header h1 .ver.warn { color: var(--flag); }
   .cond { display: flex; align-items: center; gap: 8px; color: var(--muted); }
   .cond input { width: 64px; }
   .chip { padding: 3px 10px; border-radius: 999px; background: var(--bg); color: var(--muted); font-size: 12.5px;
@@ -261,7 +265,7 @@
 </head>
 <body>
 <header>
-  <h1><svg class="logo" viewBox="1 18 62 32" aria-hidden="true"><path d="M3 24.5C9 24.5 13 21 21.5 21S44 23.5 61 30.5" fill="none" stroke="#1c1c1a" stroke-width="2.8" stroke-linecap="round"/><path d="M3 40.5C14 40.5 25 42.5 37 43.2S52 44 61 47" fill="none" stroke="#1c1c1a" stroke-width="2.8" stroke-linecap="round"/><path d="M9.03 30.86L9.04 30.58L9.11 30.31L9.25 30.04L9.45 29.78L9.71 29.52L10.03 29.26L10.41 29.01L10.86 28.77L11.36 28.54L11.92 28.33L12.54 28.12L13.21 27.93L13.94 27.76L14.72 27.61L15.54 27.48L16.41 27.38L17.33 27.29L18.28 27.24L19.27 27.21L20.30 27.21L21.35 27.24L22.43 27.30L23.54 27.39L24.66 27.51L25.80 27.66L26.95 27.84L28.09 28.05L29.23 28.27L30.38 28.51L31.52 28.76L32.66 29.04L33.80 29.32L34.93 29.62L36.04 29.93L37.14 30.25L38.22 30.57L39.28 30.90L40.31 31.23L41.32 31.57L42.29 31.91L43.24 32.24L44.15 32.57L45.03 32.90L45.86 33.22L46.66 33.53L47.41 33.83L48.12 34.12L48.78 34.40L49.40 34.66L49.97 34.90L50.48 35.13L50.95 35.33L51.36 35.52L51.72 35.68L52.02 35.82L52.27 35.94L52.47 36.03L52.61 36.09L52.69 36.13L52.72 36.15L52.65 36.29L52.56 36.28L52.41 36.27L52.19 36.25L51.92 36.23L51.58 36.21L51.19 36.18L50.74 36.15L50.24 36.12L49.68 36.08L49.07 36.03L48.41 35.99L47.70 35.94L46.94 35.89L46.14 35.83L45.30 35.78L44.41 35.72L43.50 35.66L42.54 35.60L41.56 35.54L40.55 35.48L39.51 35.42L38.45 35.36L37.36 35.29L36.27 35.23L35.15 35.17L34.03 35.11L32.90 35.04L31.77 34.98L30.63 34.91L29.49 34.84L28.36 34.77L27.24 34.70L26.13 34.62L25.06 34.55L24.00 34.47L22.96 34.40L21.94 34.33L20.94 34.25L19.97 34.18L19.02 34.09L18.11 34.01L17.23 33.92L16.38 33.82L15.57 33.71L14.79 33.59L14.06 33.47L13.37 33.33L12.72 33.19L12.12 33.03L11.57 32.86L11.07 32.69L10.62 32.50L10.22 32.30L9.88 32.08L9.59 31.86L9.36 31.62L9.19 31.38L9.08 31.12Z" fill="#2a6fdb"/></svg>Airfoil designer</h1>
+  <h1><svg class="logo" viewBox="1 18 62 32" aria-hidden="true"><path d="M3 24.5C9 24.5 13 21 21.5 21S44 23.5 61 30.5" fill="none" stroke="#1c1c1a" stroke-width="2.8" stroke-linecap="round"/><path d="M3 40.5C14 40.5 25 42.5 37 43.2S52 44 61 47" fill="none" stroke="#1c1c1a" stroke-width="2.8" stroke-linecap="round"/><path d="M9.03 30.86L9.04 30.58L9.11 30.31L9.25 30.04L9.45 29.78L9.71 29.52L10.03 29.26L10.41 29.01L10.86 28.77L11.36 28.54L11.92 28.33L12.54 28.12L13.21 27.93L13.94 27.76L14.72 27.61L15.54 27.48L16.41 27.38L17.33 27.29L18.28 27.24L19.27 27.21L20.30 27.21L21.35 27.24L22.43 27.30L23.54 27.39L24.66 27.51L25.80 27.66L26.95 27.84L28.09 28.05L29.23 28.27L30.38 28.51L31.52 28.76L32.66 29.04L33.80 29.32L34.93 29.62L36.04 29.93L37.14 30.25L38.22 30.57L39.28 30.90L40.31 31.23L41.32 31.57L42.29 31.91L43.24 32.24L44.15 32.57L45.03 32.90L45.86 33.22L46.66 33.53L47.41 33.83L48.12 34.12L48.78 34.40L49.40 34.66L49.97 34.90L50.48 35.13L50.95 35.33L51.36 35.52L51.72 35.68L52.02 35.82L52.27 35.94L52.47 36.03L52.61 36.09L52.69 36.13L52.72 36.15L52.65 36.29L52.56 36.28L52.41 36.27L52.19 36.25L51.92 36.23L51.58 36.21L51.19 36.18L50.74 36.15L50.24 36.12L49.68 36.08L49.07 36.03L48.41 35.99L47.70 35.94L46.94 35.89L46.14 35.83L45.30 35.78L44.41 35.72L43.50 35.66L42.54 35.60L41.56 35.54L40.55 35.48L39.51 35.42L38.45 35.36L37.36 35.29L36.27 35.23L35.15 35.17L34.03 35.11L32.90 35.04L31.77 34.98L30.63 34.91L29.49 34.84L28.36 34.77L27.24 34.70L26.13 34.62L25.06 34.55L24.00 34.47L22.96 34.40L21.94 34.33L20.94 34.25L19.97 34.18L19.02 34.09L18.11 34.01L17.23 33.92L16.38 33.82L15.57 33.71L14.79 33.59L14.06 33.47L13.37 33.33L12.72 33.19L12.12 33.03L11.57 32.86L11.07 32.69L10.62 32.50L10.22 32.30L9.88 32.08L9.59 31.86L9.36 31.62L9.19 31.38L9.08 31.12Z" fill="#2a6fdb"/></svg><span class="ttl">Airfoil designer<small class="ver" id="appVer"></small></span></h1>
   <div class="cond">
     Re <input id="re" type="number" step="0.1" min="2" max="6"> million,
     α <input id="aoa" type="number" step="0.5" min="-5" max="15">°
@@ -534,6 +538,16 @@
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
 let S = null, shownVersion = -1, selectedId = null, sortKey = 'id', sortDir = -1, condTouched = false;
+// the version, under the name: this page's, and on the Mac the running designer's if it is older
+const APP_VERSION = document.querySelector('meta[name="app-version"]').content;
+function renderVersion() {
+  const v = $('#appVer'), web = !!window.STATIC;
+  const old = !web && S && S.app_version !== APP_VERSION;
+  v.textContent = `version ${APP_VERSION} · ${web ? 'web' : 'Mac app'}` +
+    (old ? `, but the designer running is ${S.app_version ? 'version ' + S.app_version : 'older'}: quit and start it again` : '');
+  v.classList.toggle('warn', old);
+}
+renderVersion();
 
 // The web version connected to the owner's Mac Pro (static.js: airfoil_service.py answers) behaves like the app
 // for sweeps and CFD checks; LIVE() says so, FULL() is "the app, or the web version connected".
@@ -2144,6 +2158,13 @@ function renderOptStart() {
   const box = $('#optStart');
   if (!box || !S) return;
   const o = S.optimiser, running = o.running && o.start_id != null;
+  if (!window.STATIC && !('path_ids' in o)) {      // the page is newer than the designer serving it
+    box.className = 'startbox flag';
+    setHTML(box, `<div class="warn">⚠ The designer running now started before its last update, so its optimiser ignores the ` +
+      `section in the Designer tab and starts from the best trusted design at these conditions: once it has found the ` +
+      `optimum, every run starts there and stops at once. Quit the designer (top right) and start it again.</div>`);
+    return;
+  }
   const r = S.re_range, a = S.aoa_range;
   const condOut = !window.STATIC && !(S.settings.re >= r[0] && S.settings.re <= r[1] && S.settings.aoa >= a[0] && S.settings.aoa <= a[1]);
   let st, name;
@@ -2658,7 +2679,7 @@ let lastUserScroll = 0;
 for (const ev of ['wheel', 'touchmove', 'keydown', 'mousedown']) addEventListener(ev, () => { lastUserScroll = Date.now(); }, { passive: true });
 function renderAll() {
   const y = window.scrollY, boxes = [...document.querySelectorAll('.scroll, .flaglist')].map(e => [e, e.scrollTop]);
-  renderStatus(); renderPreview(); renderPane(); renderTable(); renderResult(); renderLeft();
+  renderStatus(); renderPreview(); renderPane(); renderTable(); renderResult(); renderLeft(); renderVersion();
   const restore = () => {
     if (Date.now() - lastUserScroll < 400) return;          // the reader is scrolling: leave it to them
     if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
