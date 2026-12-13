@@ -170,6 +170,22 @@
   .flaglist table.mini th { position: sticky; top: 0; background: var(--card); z-index: 1; cursor: pointer; white-space: nowrap; }
   .flaglist table.mini th.nosort { cursor: default; }
   .flaglist tr.picked td { background: rgba(37, 99, 235, 0.08); }
+  /* left column: Designer, Optimiser and Sweeps tabs */
+  .ltabs { margin-bottom: 12px; }
+  .lpane h3:first-child { margin-top: 4px; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .swlist { display: grid; gap: 2px; margin: 6px 0; }
+  .swrow { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 2px 0; }
+  .swrow .x { margin-left: auto; padding: 0 8px; border: 0; color: var(--muted); background: none; font-size: 16px; line-height: 1.2; }
+  .swrow .x:hover:not(:disabled) { color: var(--flag); }
+  .swset { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .swset input[type=number] { width: 60px; }
+  h3 label { cursor: pointer; }
+  #swSummary td.l .swatch { margin-right: 6px; vertical-align: -1px; }
+  #swSelBox .cfdbox { margin-top: 8px; }
+  .optlist { max-height: 300px; }
+  .optlist table.mini th, .optlist table.mini td { padding: 3px 5px; }
+  .optlist td.l .badge { white-space: nowrap; }
 
   @media (max-height: 520px) and (min-width: 601px) {
     header { position: static; padding: 8px 16px; gap: 8px 14px; }
@@ -233,7 +249,12 @@
 
   <div class="left">
     <section class="card designcard">
-      <h2>Profile designer</h2>
+      <div class="tabs ltabs">
+        <button class="tab ltab active" data-ltab="design">Designer</button>
+        <button class="tab ltab" data-ltab="opt">Optimiser</button>
+        <button class="tab ltab" data-ltab="sweep">Sweeps</button>
+      </div>
+      <div class="lpane" id="lpane-design">
       <div class="param"><label for="m" title="Maximum camber, % of chord: the first digit">Camber, % of chord</label>
         <input id="m" type="number" step="0.1"><input id="mr" type="range" step="0.1"></div>
       <div class="param"><label for="p" title="Position of maximum camber, tenths of chord: the second digit">Camber position, tenths</label>
@@ -245,14 +266,18 @@
       <div class="row">
         <button class="primary" id="evaluate">Estimate lift and drag</button>
         <button id="browserRun" hidden title="Run the 5 models on this section's mesh here, in your browser, and compare with the saved answer">Run it in your browser</button>
+        <button id="addSweep" title="Add this section to the designs to sweep in angle and Reynolds number (Sweeps tab)">Add to sweeps</button>
         <span class="sub" id="evalHint"></span>
       </div>
       <div id="browserBox" hidden></div>
       <details class="more" id="moreBox">
-        <summary>Details and optimiser<span class="moresum" id="moreSum"></span></summary>
+        <summary>Details<span class="moresum" id="moreSum"></span></summary>
         <div class="sub" id="nacaDesc"></div>
         <div class="warnline" id="rangeWarn"></div>
         <div id="resultBox"></div>
+      </details>
+      </div>
+      <div class="lpane" id="lpane-opt" hidden>
         <h3>Optimise lift/drag ratio</h3>
         <div class="sub" id="optIntro">Steepest ascent with the surrogate's own gradient. At each step the 5 models are
           differentiated, as an adjoint solver would be, to get how L/D changes with camber, camber position and thickness
@@ -270,7 +295,43 @@
         </div>
         <div class="progress"><div id="bar"></div></div>
         <div class="sub" id="optMsg"></div>
-      </details>
+        <h3>Best designs at these conditions</h3>
+        <div class="sub" id="optListNote"></div>
+        <div id="optList" class="flaglist optlist"></div>
+        <div class="row" id="optSweepRow" style="margin-top:8px">
+          <button id="optSweep" disabled>Sweep the selected</button>
+          <button id="optTop3" title="Tick the 3 trusted designs with the highest L/D">Tick the 3 best trusted</button>
+        </div>
+      </div>
+      <div class="lpane" id="lpane-sweep" hidden>
+        <div class="sub" id="swIntro">How close is each design to stall? The lift curve sweeps the angle of attack at one
+          Reynolds number; the Reynolds sweep lowers and raises the Reynolds number at one angle. Each point is scored like
+          any design, with its trust check, and can be checked in CFD.</div>
+        <div id="swControls">
+          <h3>Designs to sweep</h3>
+          <div id="swList" class="swlist"></div>
+          <div class="row"><button id="swClear">Clear</button>
+            <span class="sub">Add more with <b>Add to sweeps</b> in the Designer tab, or from the Optimiser tab's list.</span></div>
+          <h3><label><input type="checkbox" id="swDoPolar" checked> Lift curve: angle sweep</label></h3>
+          <div class="swset">at Re <input id="swRe" type="number" step="0.1" min="0.2" max="10"> million, α from
+            <input id="swA0" type="number" step="0.5"> to <input id="swA1" type="number" step="0.5"> in steps of
+            <input id="swDa" type="number" step="0.5" min="0.25">°</div>
+          <h3><label><input type="checkbox" id="swDoRe" checked> Reynolds sweep</label></h3>
+          <div class="swset">at α <input id="swAoa" type="number" step="0.5">°, Re from
+            <input id="swR0" type="number" step="0.1" min="0.2" max="10"> to <input id="swR1" type="number" step="0.1" min="0.2" max="10">
+            in steps of <input id="swDr" type="number" step="0.1" min="0.05"> million</div>
+          <div class="sub" id="swPlan" style="margin-top:8px"></div>
+          <div class="row" style="margin-top:8px">
+            <button class="primary" id="swRun">Run the sweeps</button>
+            <button id="swStop">Stop</button>
+          </div>
+          <div class="progress"><div id="swBar"></div></div>
+          <div class="sub" id="swMsg"></div>
+          <div class="sub" style="margin-top:8px">The model was trained on α −5° to 15° and Re 2 to 6 million, and on few
+            stalled flows. Points outside those ranges are flagged, and past the lift peak is where it is least reliable:
+            check the peak and beyond in CFD (click a point on the plot).</div>
+        </div>
+      </div>
     </section>
   </div>
 
@@ -280,6 +341,7 @@
       <button class="tab" data-tab="field"><span class="tl">Pressure field</span><span class="ts">Field</span></button>
       <button class="tab" data-tab="cp"><span class="tl">Surface Cp</span><span class="ts">Surface Cp</span></button>
       <button class="tab" data-tab="cfd"><span class="tl">CFD checks</span><span class="ts">CFD checks</span></button>
+      <button class="tab" data-tab="sweep"><span class="tl">Sweeps</span><span class="ts">Sweeps</span></button>
     </div>
 
     <div class="pane" id="pane-ld">
@@ -371,6 +433,16 @@
       </div>
       <div id="flagList" class="flaglist"></div>
       <h3>Queue</h3>
+      <div class="row" id="cfdHostRow" hidden style="margin:2px 0 8px">
+        <span class="sub">Run new CFD checks on</span>
+        <select id="cfdHost"></select>
+        <span id="cfdHostOpts">
+          <input id="cfdJobs" type="number" min="1" max="32" step="1" style="width:52px"> <span class="sub">at a time,</span>
+          <input id="cfdNp" type="number" min="1" max="64" step="1" style="width:56px"> <span class="sub">MPI processes each</span>
+        </span>
+        <button id="cfdHostApply">Apply</button>
+        <span class="sub" id="cfdHostNote"></span>
+      </div>
       <div id="cfdQueueList"></div>
       <h3>Checked designs</h3>
       <div id="cfdDone" style="overflow-x:auto"></div>
@@ -383,6 +455,24 @@
       <div id="retrainBox" style="margin-top:8px"></div>
       <div class="sub" id="cfdWhere" style="margin-top:10px"></div>
       <div class="sub" id="cfdMsg" style="margin-top:4px"></div>
+    </div>
+
+    <div class="pane" id="pane-sweep" hidden>
+      <div class="panehead">
+        <h2 id="swTitle">Sweeps</h2>
+        <div class="spacer"></div>
+        <div class="seg" id="swKind"><button data-k="polar" class="on">Lift curve</button><button data-k="reynolds">Reynolds</button></div>
+        <div class="seg" id="swMetric"><button data-m="cl" class="on">Cl</button><button data-m="cd">Cd</button><button data-m="ld">L/D</button><button data-m="polar" title="Lift against drag, the drag polar">Cl–Cd</button></div>
+      </div>
+      <div class="sub" id="swSub"></div>
+      <div class="legend" id="swLegend" style="margin-top:6px"></div>
+      <div class="plotwrap" id="swWrap">
+        <svg id="swPlot" viewBox="0 0 760 480" width="100%"></svg>
+        <div class="tip" id="swtip"></div>
+      </div>
+      <div id="swSelBox"></div>
+      <div id="swSummary" style="overflow-x:auto;margin-top:10px"></div>
+      <div class="sub" id="swFoot" style="margin-top:6px"></div>
     </div>
 
   </section>
@@ -401,13 +491,17 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=c0cbb81b9a"></script>
-<script src="static.js?v=c0cbb81b9a"></script>
+<script src="gnn.js?v=db572b5d58"></script>
+<script src="static.js?v=db572b5d58"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
 let S = null, shownVersion = -1, selectedId = null, sortKey = 'id', sortDir = -1, condTouched = false;
 
+// The web version connected to the owner's Mac Pro (static.js: airfoil_service.py answers) behaves like the app
+// for sweeps and CFD checks; LIVE() says so, FULL() is "the app, or the web version connected".
+const LIVE = () => !!(window.STATIC && STATIC.connected && STATIC.connected());
+const FULL = () => !window.STATIC || LIVE();
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} :
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -510,6 +604,7 @@ function renderPreview() {
   }
   $('#rangeWarn').textContent = warn.length ? 'Outside the training data: ' + warn.join(', ') + '. Expect an unreliable answer.' : '';
   moreSummary();
+  renderAddSweep();
 }
 function moreSummary() {
   const d = S && S.designs.find(x => x.id === selectedId), bits = [];
@@ -840,16 +935,28 @@ function select(id) {
 let tab = 'ld';
 function setTab(name) {
   tab = name;
-  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-  for (const p of ['ld', 'field', 'cp', 'cfd']) $('#pane-' + p).hidden = p !== name;
+  document.querySelectorAll('.plotcard .tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  for (const p of ['ld', 'field', 'cp', 'cfd', 'sweep']) $('#pane-' + p).hidden = p !== name;
   if (S) renderPane();
 }
-document.querySelectorAll('.tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+document.querySelectorAll('.plotcard .tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+// left column: Designer, Optimiser, Sweeps. The Sweeps tab brings up the sweep plots on the right.
+let ltab = 'design';
+function setLTab(name) {
+  ltab = name;
+  document.querySelectorAll('.ltab').forEach(b => b.classList.toggle('active', b.dataset.ltab === name));
+  for (const p of ['design', 'opt', 'sweep']) $('#lpane-' + p).hidden = p !== name;
+  if (name === 'sweep' && tab !== 'sweep' && FULL()) setTab('sweep');
+  else if (name !== 'sweep' && tab === 'sweep') setTab('ld');
+  if (S) renderLeft();
+}
+document.querySelectorAll('.ltab').forEach(b => b.onclick = () => setLTab(b.dataset.ltab));
 $('#cfdFoot').onclick = () => setTab('cfd');
 function renderPane() {
   if (tab === 'ld') renderPlot();
   else if (tab === 'field') renderField();
   else if (tab === 'cfd') renderCfd();
+  else if (tab === 'sweep') renderSweep();
   else renderCp();
 }
 function fmtRe(re) { return `Re ${(re / 1e6).toFixed(2)} million`; }
@@ -1311,6 +1418,10 @@ async function browserRun() {
   const box = $('#browserBox');
   box.hidden = false;
   if (!rec) { box.textContent = 'This section was not precomputed, so it has no saved mesh.'; return; }
+  if (LIVE() && (rec.m !== m || rec.p !== (m === 0 ? 0 : p) || rec.t !== t || rec.aoa !== S.settings.aoa || rec.re !== S.settings.re)) {
+    box.textContent = 'This section is not on the precomputed grid: Estimate meshes it on the Mac Pro and runs the 5 models in your browser.';
+    return;
+  }
   if (S.optimiser.running) { box.textContent = 'The optimiser is running: try again when it has finished.'; return; }
   browserBusy = true; $('#browserRun').disabled = true;
   try { await api('/api/evaluate', { m: rec.m, p: rec.p, t: rec.t }); } catch (e) { /* the run below still works */ }
@@ -1348,14 +1459,15 @@ async function browserRun() {
 function staticSetup() {
   const g = STATIC.info(), A = g.axes, step = v => (v.length > 1 ? v[1] - v[0] : 1);
   const uniform = v => v.every((x, i) => i === 0 || Math.abs(x - v[i - 1] - step(v)) < 1e-9);
-  for (const k of ['m', 'p', 't']) for (const id of [k, k + 'r']) {
+  const conn = LIVE(), svcInfo = STATIC.service ? STATIC.service() : {};   // connected to the owner's Mac Pro?
+  if (!conn) for (const k of ['m', 'p', 't']) for (const id of [k, k + 'r']) {      // snap to the grid
     const e = $('#' + id); e.min = Math.min(...A[k]); e.max = Math.max(...A[k]); e.step = uniform(A[k]) ? step(A[k]) : 0.1;
   }
   $('#quit').style.display = 'none';
-  $('#re').disabled = true;
-  if (uniform(g.aoas)) { $('#aoa').step = step(g.aoas); $('#aoa').min = Math.min(...g.aoas); $('#aoa').max = Math.max(...g.aoas); }
+  if (!conn) $('#re').disabled = true;
+  if (!conn && uniform(g.aoas)) { $('#aoa').step = step(g.aoas); $('#aoa').min = Math.min(...g.aoas); $('#aoa').max = Math.max(...g.aoas); }
   const reText = `Re ${+(g.re / 1e6).toFixed(2)} million`, one = g.aoas.length === 1;
-  if (one) {     // one operating point: no inputs, just say which
+  if (one && !conn) {     // one operating point: no inputs, just say which
     $('.cond').style.display = 'none';      // the inputs stay in the page, hidden
     const fixed = document.createElement('span');
     fixed.className = 'fixedcond';
@@ -1368,6 +1480,13 @@ function staticSetup() {
   const sections = `${g.designs.length} NACA 4-digit sections (camber ${A.m[0]}–${A.m[A.m.length - 1]}%, camber position
     ${A.p[0]}–${A.p[A.p.length - 1]} tenths, thickness ${A.t.join(', ')}%) at ${reText} and α ${g.aoas.join(', ')}°`;
   const fixedGraphs = gr ? `${gr.count} graphs of ${gr.nodes.toLocaleString('en')} mesh nodes` : '';
+  const connText = conn ? `<p><b>Connected to the owner's Mac Pro.</b> Beyond the precomputed grid, you can estimate any NACA 4-digit
+    section at any angle and Reynolds number: the Mac Pro meshes it with the same tools as the training data (about a minute; the
+    mesh does not depend on Re, so other Reynolds numbers reuse it), and the 5 models then run in your browser on it, with the trust
+    check. The Sweeps tab runs lift curves and Reynolds sweeps the same way, and <b>Check it in CFD</b> queues a real OpenFOAM run on the
+    Mac Pro (about 30 minutes, one at a time; everyone using this page sees the same queue and verdicts).</p>`
+    : svcInfo.url ? `<p>The owner's Mac Pro, which meshes new sections and runs CFD checks for this page, is not answering right now
+    (${escapeHtml(svcInfo.error || 'no answer')}), so only the precomputed designs are available. Reload the page later to try again.</p>` : '';
   note.innerHTML = `<details open><summary><b>About this web version:</b> ` +
     (live ? 'the meshes were made in advance, and the surrogate can run in your browser. Nothing runs on a server.'
       : 'the surrogate\'s answers were computed in advance. Nothing runs on a server.') + `</summary><p>` +
@@ -1378,7 +1497,8 @@ function staticSetup() {
     the surrogate's gradient, which your browser computes by differentiating the 5 models; its own Run it in your browser
     button computes the designs here too.`
       : `The GNN surrogate's answers were computed in advance for ${sections}.`) +
-    ` A design snaps to the nearest section on the grid; the optimiser searches the same grid. The CFD checks and CFD runs shown are real.` +
+    (conn ? ' The optimiser searches the grid.' : ' A design snaps to the nearest section on the grid; the optimiser searches the same grid.') +
+    ' The CFD checks and CFD runs shown are real.' +
     (gr ? ` The desktop app uses every node of the mesh rather than ${fixedGraphs}, so its numbers can differ slightly.` : '') + '</p><p>' +
     (one ? `Here most sections keep attached flow, but thick or strongly cambered ones start to separate at the trailing edge` +
     (g.train_near ? `. The model learned from ${g.train_total ? g.train_total + ' ' : ''}CFD runs spread over all angles and Reynolds numbers, ` +
@@ -1387,7 +1507,7 @@ function staticSetup() {
       : g.aoas.some(a => a >= 12) ? 'At 12° and 15° the flow starts to separate at the trailing edge.' : '') +
     ` <b>Separation study</b> in the CFD-runs menu of the lift-against-drag plot brings up the
     targeted CFD runs at about −4°, where the flow separates on the lower surface and some runs never settle: a regime this model
-    was not trained on.</p></details>`;
+    was not trained on.</p>${connText}</details>`;
   $('main').append(note);       // at the bottom: the page opens on the designer itself
   if (live) {
     $('#browserRun').hidden = false;
@@ -1407,6 +1527,16 @@ function staticSetup() {
   $('.dspanel').prepend(lab);
   $('#gridAll').addEventListener('input', () => renderPlot());
   document.querySelector('.row.limits').style.display = 'none';
+  if (conn) {
+    $('#swIntro').innerHTML += ` Here each new angle is meshed on the owner's Mac Pro (about a minute, made ahead while your browser
+      works) and each point runs the 5 models in your browser (10 to 60 s, depending on the device), so keep sweeps small.`;
+  } else {
+    $('#swControls').hidden = true;
+    $('#optSweepRow').style.display = 'none';
+    document.querySelector('.plotcard .tab[data-tab=sweep]').style.display = 'none';
+    $('#swIntro').innerHTML = `Sweeps need the full app: every angle of attack needs its own CFD mesh, which a browser cannot
+      make. In the Mac app this tab sweeps a few designs in angle and in Reynolds number, to show how close each is to stall.`;
+  }
   $('#retrainBtn').style.display = 'none';
   $('#cfdScan').style.display = 'none';
 }
@@ -1477,7 +1607,10 @@ function sepText(s) {      // scan_separation.py's labels, in words
   const where = { LE: 'from the leading edge', mid: 'from mid-chord', TE: 'near the trailing edge' };
   return 'separated: ' + s.split(' + ').map(p => { const [side, w] = p.split(' '); return `${side} surface ${where[w] || w}`; }).join(' and ');
 }
-function cfdMinutes(d) { return Math.abs(d.aoa) > 10 ? 160 : 80; }   // 40,000 iterations above 10°, 20,000 below
+// 40,000 iterations above 10°, 20,000 below; about 80 minutes a case on the laptop's 8 cores, about 30 on the
+// Mac Pro's 28 (its speed test, 13 Dec 2026: 0.08 s an iteration)
+const onMacPro = () => S.cfd?.run?.host === 'macpro';
+function cfdMinutes(d) { return (Math.abs(d.aoa) > 10 ? 2 : 1) * (onMacPro() ? 30 : 80); }
 function cfdProgress(c) {
   if (c.state === 'converting') return { frac: 1, text: 'converting the result and reading the wall shear stress' };
   if (!c.iteration || !c.end_iter) return { frac: 0, text: c.stage || 'starting' };
@@ -1510,18 +1643,19 @@ function queuedAhead(d) {
 function cfdBox(d) {
   const c = cfdOf(d), mock = S.cfd.kind === 'mock';
   const dur = mock ? 'about half a minute, mock' : `about ${cfdMinutes(d)} min`;
-  if ((!c.state || c.state === 'cancelled') && window.STATIC)
+  if ((!c.state || c.state === 'cancelled') && window.STATIC && !LIVE())
     return `<div class="cfdbox"><span class="sub">Not checked in CFD. CFD checks need the full app with OpenFOAM;
       this web version shows the checks already done (see the CFD checks tab).</span></div>`;
   if (!c.state || c.state === 'cancelled')
     return `<div class="cfdbox"><div class="row"><button id="cfdQueue">Check it in CFD</button>
-      <span class="sub">${dur}; runs in the background, one design at a time</span></div></div>`;
+      <span class="sub">${dur}; runs in the background${mock ? '' : onMacPro() ? ` on the Mac Pro, ${S.cfd.run.jobs > 1
+        ? `${S.cfd.run.jobs} designs at a time` : 'one design at a time'}` : ', one design at a time'}</span></div></div>`;
   if (c.state === 'queued')
     return `<div class="cfdbox"><div class="row"><b>Queued for CFD</b><span class="sub">${queuedAhead(d)} ahead of it</span>
       <div class="spacer"></div><button id="cfdCancel">Cancel</button></div></div>`;
   if (c.state === 'running' || c.state === 'converting') {
     const p = cfdProgress(c);
-    return `<div class="cfdbox"><div class="row"><b>Running in CFD</b><div class="spacer"></div>
+    return `<div class="cfdbox"><div class="row"><b>Running in CFD${c.where === 'macpro' ? ' on the Mac Pro' : ''}</b><div class="spacer"></div>
       ${c.state === 'running' ? '<button id="cfdCancel">Cancel</button>' : ''}</div>
       <div class="progress"><div style="width:${(100 * p.frac).toFixed(1)}%"></div></div><div class="sub">${escapeHtml(p.text)}</div></div>`;
   }
@@ -1585,6 +1719,9 @@ function renderFlagged() {
     ? `Of the ${F.site_total} designs on this site that the trust check flags, ${F.site_total - F.count} ${F.site_total - F.count === 1 ? 'has' : 'have'}
        been checked in CFD so far. ${F.count ? 'Still to check (click a column to sort):' : ''}`
     : !F.count ? 'Every flagged design has a CFD check, done or queued.'
+    : S.cfd.kind === 'macpro' ? `${F.count} of the ${F.site_total} sections on this grid that the trust check flags have no CFD check yet. Tick the
+       ones to check, or queue the first few in the list's order (click a column to sort it): each goes to the Mac Pro's CFD queue,
+       ${S.cfd.service.per_browser} at a time per visitor.`
     : `${F.count} flagged design${F.count === 1 ? ' has' : 's have'} no CFD check yet${site ? ': ' + site : ''}. Tick the ones to check, or
        queue the first few in the list's order; click a column to sort it. Highest L/D first are the ones that could beat your best
        design. One that is not in your table is scored here first (30 to 60 s), then added to the queue below. Export the site again
@@ -1717,6 +1854,9 @@ function renderCfd() {
   const tc = S.cfd.train_counts;
   setHTML($('#cfdTrain'), S.cfd.kind === 'static'
     ? 'In the full app, each design checked in CFD is converted and listed for retraining the model.'
+    : S.cfd.kind === 'macpro'
+    ? 'Each check is converted on the Mac Pro with convert_to_airfrans.py and all its checks, as in the desktop app; the owner adds the ' +
+      'settled ones to the training data when retraining.'
     : S.cfd.kind === 'mock'
     ? 'Mock mode: nothing is converted or added to training.'
     : `Checked cases are converted into <code>airfrans_data/Dataset</code> and listed in <code>${escapeHtml(S.cfd.train_list)}</code>` +
@@ -1726,13 +1866,460 @@ function renderCfd() {
     <div class="sub">Trains a new 5-model ensemble with these cases added (as long as your earlier ensembles took), calibrates its
     trust check on the validation cases, then opens the designer on it. Your current ensemble is not changed.</div>` : '');
   $('#cfdWhere').textContent = S.cfd.kind === 'static' ? 'Web version: these are the CFD checks done with the full app (OpenFOAM, about 80 minutes each).'
+    : S.cfd.kind === 'macpro' ? `CFD checks run on the owner's Mac Pro: OpenFOAM with AirfRANS's set-up, 20,000 iterations (40,000 above 10°), ` +
+      `${S.cfd.run.jobs} at a time on ${S.cfd.run.np} cores, about 30 minutes each. Everyone using this page sees the same queue and results; ` +
+      `each visitor can have ${S.cfd.service.per_browser} runs queued at a time, ${S.cfd.service.max} in all, and only the browser that queued a run can cancel it.` +
+      (S.cfd.service.paused ? ' New runs are paused by the owner for now.' : '')
     : S.cfd.kind === 'mock' ? 'Mock mode: the "CFD" is made up from the mock model, to try the loop.'
+    : onMacPro()
+    ? `New checks run on the Mac Pro (ssh ${S.cfd.remote_host}) in ${S.cfd.remote_workdir} there, ${S.cfd.run.jobs} at a time with ` +
+      `${S.cfd.run.np} MPI processes each; each finished case is copied back to ${S.cfd.workdir}/cases and converted here. ` +
+      `Finished cases in ${S.cfd.user_cases} that match a design are imported too (that folder is only read).`
     : `The app runs CFD in ${S.cfd.workdir}. Finished cases in ${S.cfd.user_cases} that match a design are imported too (that folder is only read).`;
+  renderCfdHost();
   $('#cfdMsg').textContent = S.cfd.message || '';
 }
 $('#limApply').onclick = () => api('/api/cfd/limits', { cd_counts: +$('#limCd').value, cl: +$('#limCl').value }).catch(e => say(e.message));
 $('#cfdScan').onclick = () => api('/api/cfd/scan', {}).catch(e => say(e.message));
+// where new CFD checks run: this Mac, or the Mac Pro over SSH with its own layout (cases at once x MPI processes)
+function renderCfdHost() {
+  const r = S.cfd.run, row = $('#cfdHostRow'), show = !!(r && S.cfd.hosts);
+  row.hidden = !show;
+  row.style.display = show ? '' : 'none';        // .row sets display, which would override the hidden attribute
+  if (!show) return;
+  const sel = $('#cfdHost'), editing = [sel, $('#cfdJobs'), $('#cfdNp')].includes(document.activeElement);
+  if (!sel.options.length) sel.innerHTML = S.cfd.hosts.map(h => `<option value="${h.id}">${escapeHtml(h.label)}</option>`).join('');
+  if (!editing && !row.dataset.dirty) {
+    sel.value = r.host; $('#cfdJobs').value = r.jobs; $('#cfdNp').value = r.np;
+  }
+  $('#cfdHostOpts').style.display = sel.value === 'macpro' ? '' : 'none';
+  const n = S.designs.filter(d => cfdOf(d).state === 'running').length;
+  $('#cfdHostNote').textContent = row.dataset.dirty ? 'not applied yet'
+    : n && S.designs.some(d => cfdOf(d).state === 'running' && (cfdOf(d).where || 'local') !== r.host)
+      ? 'runs already started finish where they are' : '';
+}
+['cfdHost', 'cfdJobs', 'cfdNp'].forEach(id => $('#' + id).addEventListener('input', () => {
+  $('#cfdHostRow').dataset.dirty = '1'; renderCfdHost();
+}));
+$('#cfdHostApply').onclick = () => {
+  const host = $('#cfdHost').value, body = { host };
+  if (host === 'macpro') { body.jobs = +$('#cfdJobs').value; body.np = +$('#cfdNp').value; }
+  api('/api/cfd/run', body).then(() => { delete $('#cfdHostRow').dataset.dirty; }).catch(e => say(e.message));
+};
 $('#retrainBtn').onclick = () => api('/api/cfd/retrain', {}).catch(e => say(e.message));
+
+
+// ---------------------------------------------------------------- sweeps: lift curve and Reynolds number
+const SWC = ['#2a6fdb', '#e07b1f', '#2f8a4c', '#8e44ad', '#17a2b8', '#d6589f', '#8c6d31', '#5c6b7a'];
+const geomKey = x => `${(+x.m).toFixed(2)}|${(+x.p).toFixed(2)}|${(+x.t).toFixed(2)}`;
+const sameGeom = (d, s) => Math.abs(d.m - s.m) < 1e-6 && Math.abs(d.p - s.p) < 1e-6 && Math.abs(d.t - s.t) < 1e-6;
+const relEq = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b), 1);
+const re4 = v => +(+v).toPrecision(4);           // as the app keys a design: 4 significant digits
+const fmtM = re => +(re / 1e6).toFixed(3);
+const sweepDesigns = () => (S && S.sweeps && S.sweeps.designs) || [];
+const swOld = () => !window.STATIC && S && !S.sweeps;      // a designer started before this page
+function seqVals(lo, hi, step) {           // lo, lo + step, ... and hi itself, as the app plans a sweep
+  if (!(step > 0) || !(hi > lo)) return [];
+  const n = Math.floor((hi - lo) / step + 1e-9), v = [];
+  for (let i = 0; i <= n && i < 200; i++) v.push(lo + i * step);
+  if (hi - v[v.length - 1] > 1e-9 * Math.max(1, Math.abs(hi))) v.push(hi);
+  return v;
+}
+function renderLeft() { renderOptList(); renderSweepTab(); renderAddSweep(); }
+
+// the designer's button
+function renderAddSweep() {
+  const b = $('#addSweep');
+  if (!S || !FULL() || swOld()) { b.hidden = !FULL(); b.disabled = true; return; }
+  const k = geomKey(params()), inSet = sweepDesigns().some(s => s.key === k);
+  const full = sweepDesigns().length >= ((S.sweep_limits || {}).max_designs || 8);
+  b.textContent = inSet ? 'In the sweeps ✓' : 'Add to sweeps';
+  b.disabled = inSet || full;
+  b.title = inSet ? 'This section is in the Sweeps tab' : full ? 'The sweeps hold 8 designs: remove one in the Sweeps tab first'
+    : 'Add this section to the designs to sweep in angle and Reynolds number (Sweeps tab)';
+}
+let hintTimer = null;
+function flash(msg) {
+  const h = $('#evalHint'); h.textContent = msg; h.dataset.flash = '1';
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => { h.dataset.flash = ''; h.textContent = ''; if (S) renderStatus(); }, 4000);
+}
+$('#addSweep').onclick = async () => {
+  const x = params();
+  try { await api('/api/sweep/add', { designs: [x] }); flash(`${label(x.m, x.p, x.t)} added to the sweeps.`); }
+  catch (e) { say(e.message); }
+};
+
+// the optimiser tab's list: the best designs at these conditions, to tick for sweeping
+const optSel = new Set();
+let optSig = '';
+function optRows() { return S.designs.filter(d => here(d) && !d.error && d.ld != null).sort((a, b) => b.ld - a.ld).slice(0, 12); }
+function renderOptList() {
+  const rows = optRows(), inSet = new Set(sweepDesigns().map(s => s.key)), ticks = FULL() && !swOld();
+  for (const k of [...optSel]) if (!rows.some(d => geomKey(d) === k) || inSet.has(k)) optSel.delete(k);
+  optButtons(rows, inSet);
+  const sig = JSON.stringify([ticks, S.settings.re, S.settings.aoa, rows.map(d => [d.id, d.ld, d.flags, cfdOf(d).state, cfdOf(d).verdict]),
+    [...optSel].sort(), [...inSet].sort()]);
+  if (sig === optSig) return;
+  optSig = sig;
+  $('#optListNote').textContent = !rows.length ? 'No designs at these conditions yet: estimate one, or run the optimiser.'
+    : `${rows.length === 12 ? 'The 12 best of the designs' : 'The designs'} scored at ${fmtRe(S.settings.re)}, α ${S.settings.aoa}°, highest L/D first.` +
+      (ticks ? ' Tick the ones to sweep in angle and Reynolds number, to see how close each is to stall.' : '');
+  const box = $('#optList'), top = box.scrollTop;
+  const trustShort = d => d.flag
+    ? `<span class="badge flag" title="${escapeHtml((d.flags || []).map(k => CHECKS[k].badge).join(', ') || d.flag_reason)}">flagged</span>`
+    : S.calibration.state === 'done' ? '<span class="badge okb">trusted</span>' : '<span class="badge pend">pending</span>';
+  const cfdShort = d => {
+    const c = cfdOf(d);
+    if (c.state === 'done') return `<span title="CFD check: ${escapeHtml(VERDICT[c.verdict] ? VERDICT[c.verdict].text : c.verdict || '')}">${(c.ref_cl / c.ref_cd).toFixed(1)}</span>`;
+    if (c.state === 'running' || c.state === 'converting') return `${Math.round(100 * cfdProgress(c).frac)}%`;
+    return c.state && c.state !== 'cancelled' ? `<span class="sub">${c.state}</span>` : '';
+  };
+  box.innerHTML = !rows.length ? '' : `<table class="mini wide"><thead><tr>${ticks ? '<th class="nosort"></th>' : ''}
+    <th class="l nosort">Design</th><th class="nosort">L/D</th><th class="l nosort">Trust</th><th class="nosort" title="L/D in CFD, where checked">CFD</th></tr></thead><tbody>` +
+    rows.map(d => {
+      const k = geomKey(d), cell = inSet.has(k) ? '<span class="sub" title="In the Sweeps tab">✓</span>'
+        : `<input type="checkbox" data-gk="${k}"${optSel.has(k) ? ' checked' : ''}>`;
+      return `<tr class="${optSel.has(k) ? 'picked' : ''}" data-id="${d.id}" title="#${d.id} ${escapeHtml(d.naca)}: click to select it">${ticks ? `<td>${cell}</td>` : ''}
+        <td class="l">${escapeHtml(d.naca)}</td><td>${d.ld.toFixed(1)}</td><td class="l">${trustShort(d)}</td><td>${cfdShort(d)}</td></tr>`;
+    }).join('') + '</tbody></table>';
+  box.scrollTop = top;
+  box.querySelectorAll('input[data-gk]').forEach(cb => {
+    cb.onclick = ev => ev.stopPropagation();
+    cb.onchange = () => {
+      if (cb.checked) optSel.add(cb.dataset.gk); else optSel.delete(cb.dataset.gk);
+      cb.closest('tr').classList.toggle('picked', cb.checked);
+      optSig = '';
+      optButtons(optRows(), new Set(sweepDesigns().map(s => s.key)));
+    };
+  });
+  box.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => select(+tr.dataset.id));
+}
+function optButtons(rows, inSet) {
+  const room = ((S.sweep_limits || {}).max_designs || 8) - sweepDesigns().length;
+  $('#optSweep').disabled = !optSel.size || swOld() || optSel.size > room;
+  $('#optSweep').textContent = optSel.size ? `Sweep the selected (${optSel.size})` : 'Sweep the selected';
+  $('#optSweep').title = optSel.size > room ? `The sweeps hold 8 designs: ${Math.max(0, room)} more can be added` : 'Add the ticked designs to the Sweeps tab';
+  $('#optTop3').disabled = swOld() || !rows.some(d => !d.flag && !inSet.has(geomKey(d)));
+}
+$('#optTop3').onclick = () => {
+  const inSet = new Set(sweepDesigns().map(s => s.key));
+  optSel.clear();
+  optRows().filter(d => !d.flag && !inSet.has(geomKey(d))).slice(0, 3).forEach(d => optSel.add(geomKey(d)));
+  optSig = ''; renderOptList();
+};
+$('#optSweep').onclick = async () => {
+  const picks = optRows().filter(d => optSel.has(geomKey(d))).map(d => ({ m: d.m, p: d.p, t: d.t }));
+  if (!picks.length) return;
+  try { await api('/api/sweep/add', { designs: picks }); optSel.clear(); optSig = ''; setLTab('sweep'); }
+  catch (e) { say(e.message); }
+};
+
+// the sweeps tab: designs, settings, plan and progress
+let swTouched = false, swSig = '';
+const SW_INPUTS = ['swRe', 'swA0', 'swA1', 'swDa', 'swAoa', 'swR0', 'swR1', 'swDr'];
+function swSaved() {
+  const w = (S && S.sweeps) || {}, st = S.settings;
+  return { polar: w.polar || { re: st.re, aoa_from: 0, aoa_to: 15, aoa_step: 1 },
+           reynolds: w.reynolds || { aoa: st.aoa, re_from: 1e6, re_to: 6e6, re_step: 0.5e6 } };
+}
+function swInputs() {
+  const v = id => +$('#' + id).value;
+  return { polar: { re: re4(v('swRe') * 1e6), aoa_from: v('swA0'), aoa_to: v('swA1'), aoa_step: v('swDa') },
+           reynolds: { aoa: v('swAoa'), re_from: re4(v('swR0') * 1e6), re_to: re4(v('swR1') * 1e6), re_step: re4(v('swDr') * 1e6) } };
+}
+function fillSweepInputs() {
+  const c = swSaved(), set = (id, v) => { if (document.activeElement !== $('#' + id)) $('#' + id).value = v; };
+  set('swRe', fmtM(c.polar.re)); set('swA0', c.polar.aoa_from); set('swA1', c.polar.aoa_to); set('swDa', c.polar.aoa_step);
+  set('swAoa', c.reynolds.aoa); set('swR0', fmtM(c.reynolds.re_from)); set('swR1', fmtM(c.reynolds.re_to)); set('swDr', fmtM(c.reynolds.re_step));
+}
+SW_INPUTS.forEach(id => $('#' + id).addEventListener('input', () => { swTouched = true; swSig = ''; if (S) renderSweepTab(); }));
+['swDoPolar', 'swDoRe'].forEach(id => $('#' + id).addEventListener('change', () => { swSig = ''; if (S) renderSweepTab(); }));
+function secondsPer() {          // a point on a new angle (mesh + prediction) and on an angle already meshed
+  const recent = S.designs.filter(d => !d.error && d.seconds).slice(-40);
+  const med = a => { if (!a.length) return null; const v = [...a].sort((x, y) => x - y); return v[Math.floor(v.length / 2)]; };
+  if (S.backend.kind !== 'surrogate') { const m = med(recent.map(d => d.seconds)) || 1; return [m, m]; }
+  return [med(recent.filter(d => d.mesh_s > 0).map(d => d.seconds)) || 20, med(recent.filter(d => d.mesh_s === 0).map(d => d.seconds)) || 6];
+}
+function swPlan() {
+  const c = swInputs(), des = sweepDesigns(), lim = S.sweep_limits || { aoa: [-10, 20], re: [0.2e6, 10e6], max_values: 41 };
+  const doP = $('#swDoPolar').checked, doR = $('#swDoRe').checked, errs = [];
+  const aoas = doP ? seqVals(c.polar.aoa_from, c.polar.aoa_to, c.polar.aoa_step).map(a => +a.toFixed(3)) : [];
+  const res = doR ? [...new Set(seqVals(c.reynolds.re_from, c.reynolds.re_to, c.reynolds.re_step).map(re4))] : [];
+  if (doP && !aoas.length) errs.push('the angles must go from a lower value to a higher one, with a positive step');
+  if (doR && !res.length) errs.push('the Reynolds numbers must go from a lower value to a higher one, with a positive step');
+  if (aoas.length > lim.max_values) errs.push(`${aoas.length} angles is too many (${lim.max_values} at most)`);
+  if (res.length > lim.max_values) errs.push(`${res.length} Reynolds numbers is too many (${lim.max_values} at most)`);
+  if (doP && c.polar.aoa_step > 0 && c.polar.aoa_step < 0.25) errs.push('an angle step of at least 0.25°');
+  if (doP && (c.polar.aoa_from < lim.aoa[0] || c.polar.aoa_to > lim.aoa[1])) errs.push(`angles between ${lim.aoa[0]}° and ${lim.aoa[1]}°`);
+  if (doR && (c.reynolds.aoa < lim.aoa[0] || c.reynolds.aoa > lim.aoa[1])) errs.push(`an angle between ${lim.aoa[0]}° and ${lim.aoa[1]}°`);
+  if (doP && (c.polar.re < lim.re[0] || c.polar.re > lim.re[1])) errs.push(`a Reynolds number between ${lim.re[0] / 1e6} and ${lim.re[1] / 1e6} million`);
+  if (doR && (c.reynolds.re_from < lim.re[0] || c.reynolds.re_to > lim.re[1])) errs.push(`Reynolds numbers between ${lim.re[0] / 1e6} and ${lim.re[1] / 1e6} million`);
+  let mesh = 0, fast = 0, have = 0, total = 0, outside = 0;
+  for (const s of des) {
+    const pts = new Map(), mine = S.designs.filter(d => !d.error && sameGeom(d, s)), meshed = new Set(mine.map(d => d.aoa));
+    for (const r of res) pts.set(`${r}|${c.reynolds.aoa}`, [r, c.reynolds.aoa]);
+    for (const a of aoas) pts.set(`${c.polar.re}|${a}`, [c.polar.re, a]);
+    for (const [r, a] of pts.values()) {
+      total++;
+      if (r < S.re_range[0] - 1 || r > S.re_range[1] + 1 || a < S.aoa_range[0] || a > S.aoa_range[1]) outside++;
+      if (mine.some(d => relEq(d.re, r) && Math.abs(d.aoa - a) < 1e-6)) { have++; continue; }
+      if (meshed.has(a)) fast++; else { mesh++; meshed.add(a); }
+    }
+  }
+  const [tm, tf] = secondsPer();
+  return { aoas, res, mesh, fast, have, total, outside, errs, minutes: (mesh * tm + fast * tf) / 60, doP, doR };
+}
+function renderSweepTab() {
+  if (!FULL()) return;
+  const des = sweepDesigns(), w = S.sweeps || {};
+  if (!swTouched) fillSweepInputs();
+  const series = new Map(sweepSeries().map(se => [se.s.key, se]));
+  const sig = JSON.stringify([des, w.running, des.map(s => { const se = series.get(s.key); return se ? [se.polar.length, se.reynolds.length] : 0; })]);
+  if (sig !== swSig) {
+    swSig = sig;
+    setHTML($('#swList'), !des.length ? '<div class="sub">None yet.</div>' : des.map(s => {
+      const se = series.get(s.key), n = se ? new Set(se.polar.concat(se.reynolds).map(d => d.id)).size : 0;
+      return `<div class="swrow"><span class="swatch" style="background:${SWC[(s.c || 0) % SWC.length]}"></span><b>${escapeHtml(s.naca)}</b>
+        <span class="sub">${n ? `${n} point${n === 1 ? '' : 's'} scored` : 'not swept yet'}</span>
+        <button class="x" data-key="${s.key}" title="Remove from the sweeps (its scored points stay in your table)"${w.running ? ' disabled' : ''}>×</button></div>`;
+    }).join(''));
+    $('#swList').querySelectorAll('button[data-key]').forEach(b => b.onclick = () =>
+      api('/api/sweep/remove', { key: b.dataset.key }).catch(e => say(e.message)));
+  }
+  $('#swClear').disabled = !des.length || !!w.running;
+  const P = swPlan();
+  const plan = swOld() ? 'Restart the designer to use the sweeps.'
+    : !des.length ? 'Add designs to sweep first.'
+    : !P.doP && !P.doR ? 'Tick the lift curve, the Reynolds sweep or both.'
+    : P.errs.length ? `Check the settings: ${P.errs.join('; ')}.`
+    : `${P.total} point${P.total === 1 ? '' : 's'} for ${des.length} design${des.length === 1 ? '' : 's'}` +
+      (P.doP ? ` (${P.aoas.length} angle${P.aoas.length === 1 ? '' : 's'}` : ' (') + (P.doP && P.doR ? ', ' : '') +
+      (P.doR ? `${P.res.length} Reynolds number${P.res.length === 1 ? '' : 's'})` : ')') + ': ' +
+      (P.mesh + P.fast === 0 ? 'all already scored, so it is instant.'
+        : `${P.mesh} new angle${P.mesh === 1 ? '' : 's'} to mesh (about 15 s each), ${P.fast} on a mesh already made` +
+          (P.have ? `, ${P.have} already in your table` : '') + `. About ${fmtDur(Math.max(P.minutes, 0.5))}.`) +
+      (P.outside ? ` ${P.outside} point${P.outside === 1 ? ' is' : 's are'} outside the training data and will be flagged.` : '');
+  $('#swPlan').textContent = plan;
+  $('#swPlan').classList.toggle('warnline', !!P.errs.length);
+  renderSweepStatus();
+}
+function renderSweepStatus(busy) {
+  if (!FULL() || !S) return;
+  const w = S.sweeps || {}, b = S.backend, st = S.status, o = S.optimiser;
+  if (busy === undefined) busy = st.evaluating || o.running || S.sensitivity.running || w.running;
+  const P = sweepDesigns().length ? swPlan() : null;
+  $('#swRun').disabled = !b.ready || busy || swOld() || !P || !!P.errs.length || (!P.doP && !P.doR);
+  $('#swStop').disabled = !w.running;
+  $('#swBar').style.width = w.running && w.total ? `${(100 * w.done / w.total).toFixed(1)}%` : '0';
+  $('#swMsg').textContent = w.message || '';
+}
+$('#swRun').onclick = async () => {
+  const c = swInputs(), kinds = [$('#swDoPolar').checked && 'polar', $('#swDoRe').checked && 'reynolds'].filter(Boolean);
+  try {
+    await api('/api/sweep/run', { kinds, ...c });
+    swTouched = false;
+    swView.kind = kinds.includes('polar') ? 'polar' : 'reynolds';
+    setTab('sweep');
+  } catch (e) { say(e.message); }
+};
+$('#swStop').onclick = () => api('/api/stop', {}).catch(e => say(e.message));
+$('#swClear').onclick = () => {
+  if (confirm('Remove every design from the sweeps? Their scored points stay in your table.'))
+    api('/api/sweep/clear', {}).catch(e => say(e.message));
+};
+
+// the sweep plots
+const swView = { kind: 'polar', metric: 'cl' };
+function sweepSeries() {
+  const w = (S && S.sweeps) || {}, pol = w.polar, rey = w.reynolds;
+  return sweepDesigns().map(s => {
+    const mine = S.designs.filter(d => !d.error && d.cl != null && sameGeom(d, s));
+    return { s, color: SWC[(s.c || 0) % SWC.length],
+      polar: !pol ? [] : mine.filter(d => relEq(d.re, pol.re) && d.aoa >= pol.aoa_from - 1e-6 && d.aoa <= pol.aoa_to + 1e-6).sort((a, b) => a.aoa - b.aoa),
+      reynolds: !rey ? [] : mine.filter(d => Math.abs(d.aoa - rey.aoa) < 1e-6 && d.re >= rey.re_from * (1 - 1e-6) && d.re <= rey.re_to * (1 + 1e-6)).sort((a, b) => a.re - b.re) };
+  });
+}
+const SW_Y = { cl: ['Lift coefficient Cl', d => d.cl, c => c.ref_cl, 3], cd: ['Drag coefficient Cd, counts', d => d.cd_counts, c => 1e4 * c.ref_cd, 1],
+  ld: ['Lift/drag ratio L/D', d => d.ld, c => c.ref_cl / c.ref_cd, 1], polar: ['Lift coefficient Cl', d => d.cl, c => c.ref_cl, 3] };
+document.querySelectorAll('#swKind button').forEach(b => b.onclick = () => { swView.kind = b.dataset.k; renderSweep(); });
+document.querySelectorAll('#swMetric button').forEach(b => b.onclick = () => { swView.metric = b.dataset.m; renderSweep(); });
+function peakOf(pts) {            // the highest lift, and whether the curve has come down after it (a peak inside the range)
+  if (!pts.length) return null;
+  let i = 0; pts.forEach((d, k) => { if (d.cl > pts[i].cl) i = k; });
+  return { d: pts[i], inside: i < pts.length - 1 };
+}
+function renderSweep() {
+  const svg = $('#swPlot'), w = S.sweeps || {}, kind = swView.kind, metric = swView.metric;
+  document.querySelectorAll('#swKind button').forEach(b => b.classList.toggle('on', b.dataset.k === kind));
+  document.querySelectorAll('#swMetric button').forEach(b => b.classList.toggle('on', b.dataset.m === metric));
+  const cfg = w[kind], series = sweepSeries(), tip = $('#swtip');
+  tip.style.display = 'none';
+  const isP = kind === 'polar';
+  $('#swTitle').textContent = !cfg ? (isP ? 'Lift curve' : 'Reynolds sweep')
+    : isP ? `Lift curve at ${fmtRe(cfg.re)}` : `Reynolds sweep at α ${cfg.aoa}°`;
+  const W = canvasW(svg), H = plotH(W, W < 560 && upright() ? 1.0 : 0.62, 130), L = 64, R = 20, T = 22, B = 52, pw = W - L - R, ph = H - T - B;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = '';
+  const withPts = series.filter(se => se[kind].length);
+  const empty = msg => { svg.append(el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': W < 560 ? 12 : 14 }, msg)); };
+  setHTML($('#swLegend'), '');
+  if (swOld()) { $('#swSub').textContent = ''; empty('Restart the designer to use the sweeps.'); swTables([], kind, cfg); return; }
+  if (!sweepDesigns().length) {
+    $('#swSub').textContent = 'Add designs with Add to sweeps (Designer tab) or from the Optimiser tab, then run the sweeps from the Sweeps tab.';
+    empty('No designs to sweep yet.'); swTables([], kind, cfg); return;
+  }
+  if (!cfg || !withPts.length) {
+    $('#swSub').textContent = '';
+    empty(w.running ? 'Sweeping: the first points appear in a moment.' : `No ${isP ? 'lift curve' : 'Reynolds sweep'} yet: run it from the Sweeps tab on the left.`);
+    swTables([], kind, cfg); return;
+  }
+  const [yLabel, yOf, yCfd, yDec] = SW_Y[metric], drag = metric === 'polar';
+  const xOf = drag ? (d => d.cd_counts) : isP ? (d => d.aoa) : (d => d.re / 1e6);
+  const xCfd = drag ? (c => 1e4 * c.ref_cd) : null;
+  const xLabel = drag ? 'Drag coefficient Cd, counts' : isP ? 'Angle of attack α, degrees' : 'Reynolds number, million';
+  const all = withPts.flatMap(se => se[kind]), done = all.filter(d => cfdOf(d).state === 'done' && cfdOf(d).ref_cl != null);
+  const xs = all.map(xOf).concat(drag ? done.map(d => xCfd(d.cfd)) : []);
+  const ys = all.map(yOf).filter(v => v != null).concat(done.map(d => yCfd(d.cfd)));
+  let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  if (!drag) { x0 = Math.min(x0, isP ? cfg.aoa_from : cfg.re_from / 1e6); x1 = Math.max(x1, isP ? cfg.aoa_to : cfg.re_to / 1e6); }
+  const padx = drag ? Math.max((x1 - x0) * 0.08, 1) : Math.max((x1 - x0) * 0.03, isP ? 0.3 : 0.05);
+  const pady = Math.max((y1 - y0) * 0.1, metric === 'cl' || drag ? 0.02 : metric === 'cd' ? 1 : 1);
+  x0 -= padx; x1 += padx; y0 -= pady; y1 += pady;
+  const xt = nice(x1 - x0, W < 560 ? 5 : 8), yt = nice(y1 - y0);
+  y0 = Math.floor(y0 / yt) * yt; y1 = Math.ceil(y1 / yt) * yt;
+  if (drag) { x0 = Math.max(0, Math.floor(x0 / xt) * xt); x1 = Math.ceil(x1 / xt) * xt; }
+  const X = v => L + (v - x0) / (x1 - x0) * pw, Y = v => T + (y1 - v) / (y1 - y0) * ph;
+  // outside the training data: shaded
+  if (!drag) {
+    const [lo, hi] = isP ? S.aoa_range : S.re_range.map(v => v / 1e6);
+    const band = (a, b) => { if (b <= a) return; svg.append(el('rect', { x: X(a), y: T, width: X(b) - X(a), height: ph, fill: '#fbf3dc' })); };
+    band(x0, Math.min(lo, x1)); band(Math.max(hi, x0), x1);
+    const lab = (a, b) => { if (X(b) - X(a) > 70) svg.append(el('text', { x: (X(a) + X(b)) / 2, y: T + 14, 'text-anchor': 'middle', 'font-size': 11, fill: '#8a5f00' }, 'outside training data')); };
+    lab(x0, Math.min(lo, x1)); lab(Math.max(hi, x0), x1);
+  }
+  const g = el('g');
+  for (let v = Math.ceil(x0 / xt) * xt; v <= x1 + 1e-9; v += xt) {
+    g.append(el('line', { x1: X(v), x2: X(v), y1: T, y2: T + ph, stroke: '#eeede8' }));
+    g.append(el('text', { x: X(v), y: T + ph + 18, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b6a65' }, String(+v.toFixed(6)).replace('-', '−')));
+  }
+  for (let v = y0; v <= y1 + 1e-9; v += yt) {
+    g.append(el('line', { x1: L, x2: L + pw, y1: Y(v), y2: Y(v), stroke: '#eeede8' }));
+    g.append(el('text', { x: L - 8, y: Y(v) + 4, 'text-anchor': 'end', 'font-size': 12, fill: '#6b6a65' }, String(+v.toFixed(4)).replace('-', '−')));
+  }
+  g.append(el('rect', { x: L, y: T, width: pw, height: ph, fill: 'none', stroke: '#d9d7cf' }));
+  g.append(el('text', { x: L + pw / 2, y: H - 10, 'text-anchor': 'middle', 'font-size': 13, fill: '#1c1c1a' }, xLabel));
+  g.append(el('text', { x: 16, y: T + ph / 2, 'text-anchor': 'middle', 'font-size': 13, fill: '#1c1c1a', transform: `rotate(-90 16 ${T + ph / 2})` }, yLabel));
+  svg.append(g);
+  // the design point
+  if (!drag) {
+    const xd = isP ? S.settings.aoa : S.settings.re / 1e6;
+    if (xd >= x0 && xd <= x1) {
+      svg.append(el('line', { x1: X(xd), x2: X(xd), y1: T, y2: T + ph, stroke: '#1c1c1a', 'stroke-opacity': 0.35, 'stroke-dasharray': '5 4' }));
+      svg.append(el('text', { x: X(xd) + 4, y: T + ph - 6, 'font-size': 11, fill: '#6b6a65' }, 'design point'));
+    }
+  }
+  // CFD links under the points
+  for (const d of done) {
+    const xc = drag ? xCfd(d.cfd) : xOf(d);
+    svg.append(el('line', { x1: X(xOf(d)), y1: Y(yOf(d)), x2: X(xc), y2: Y(yCfd(d.cfd)), stroke: '#1c1c1a', 'stroke-dasharray': '3 3', 'stroke-opacity': 0.55 }));
+  }
+  // one line per design and its points; the lift peaks go on top of them all
+  const peaks = [];
+  for (const se of withPts) {
+    const pts = se[kind].filter(d => yOf(d) != null);
+    if (pts.length > 1) svg.append(el('polyline', { points: pts.map(d => `${X(xOf(d)).toFixed(1)},${Y(yOf(d)).toFixed(1)}`).join(' '),
+      fill: 'none', stroke: se.color, 'stroke-width': 1.8 }));
+    if (isP && metric === 'cl') {
+      const pk = peakOf(pts);
+      if (pk && pk.inside) peaks.push([X(pk.d.aoa), Y(pk.d.cl) - 11, se.color]);
+    }
+    for (const d of pts) {
+      const x = X(xOf(d)), y = Y(yOf(d)), sel = d.id === selectedId;
+      const c = el('circle', { cx: x, cy: y, r: sel ? 6.5 : 5, fill: d.flag ? '#ffffff' : se.color, stroke: se.color, 'stroke-width': d.flag ? 2 : 1.2, cursor: 'pointer' });
+      c.addEventListener('mousemove', ev => {
+        placeTip(tip, ev, $('#swWrap').getBoundingClientRect());
+        const cc = cfdOf(d);
+        tip.innerHTML = `<b>#${d.id} ${escapeHtml(d.naca)}</b> at ${fmtRe(d.re)}, α ${d.aoa}°<br>Cl ${d.cl.toFixed(3)} · Cd ${d.cd_counts.toFixed(1)} counts · L/D ${d.ld != null ? d.ld.toFixed(1) : '–'}` +
+          flagLines(d) + (cc.state === 'done' ? `<br>CFD: Cl ${cc.ref_cl.toFixed(3)} · Cd ${(1e4 * cc.ref_cd).toFixed(1)} counts → ${VERDICT[cc.verdict] ? VERDICT[cc.verdict].text : cc.verdict}`
+            : cc.state ? `<br>CFD: ${cc.state}` : '') + '<br><i>click to select it</i>';
+      });
+      c.addEventListener('mouseleave', () => tip.style.display = 'none');
+      c.addEventListener('click', () => select(d.id));
+      svg.append(c);
+      if (sel) svg.append(el('circle', { cx: x, cy: y, r: 10.5, fill: 'none', stroke: '#1c1c1a', 'stroke-width': 1.3, 'pointer-events': 'none' }));
+    }
+  }
+  for (const [px, py, col] of peaks)
+    svg.append(el('path', { d: `M${px - 5.5} ${py - 7.5}L${px + 5.5} ${py - 7.5}L${px} ${py}Z`, fill: col, stroke: '#ffffff', 'stroke-width': 1, 'pointer-events': 'none' }));
+  for (const d of done) {          // CFD crosses on top
+    const xc = X(drag ? xCfd(d.cfd) : xOf(d)), yc = Y(yCfd(d.cfd));
+    svg.append(el('path', { d: `M${xc - 5} ${yc - 5}L${xc + 5} ${yc + 5}M${xc - 5} ${yc + 5}L${xc + 5} ${yc - 5}`, stroke: '#1c1c1a', 'stroke-width': 1.8, 'pointer-events': 'none' }));
+  }
+  const nFlag = all.filter(d => d.flag).length;
+  $('#swSub').textContent = `${all.length} point${all.length === 1 ? '' : 's'} for ${withPts.length} design${withPts.length === 1 ? '' : 's'}` +
+    (nFlag ? `, ${nFlag} flagged by the trust check (hollow)` : '') + (drag ? '; each line runs in order of ' + (isP ? 'angle.' : 'Reynolds number.') : '.') +
+    (isP && metric === 'cl' ? ' ▼ marks a lift peak inside the range.' : '');
+  const items = withPts.map(se => `<span class="lg"><span class="swatch" style="background:${se.color}"></span>${escapeHtml(se.s.naca)}</span>`);
+  items.push(legendHtml([['circle', '#8f8d87', '#8f8d87', 'trusted'], ['circle', '#ffffff', '#8f8d87', 'flagged']]));
+  if (done.length) items.push(legendHtml([['cross', 'none', '#1c1c1a', 'CFD check']]));
+  setHTML($('#swLegend'), items.join(''));
+  swTables(withPts, kind, cfg);
+}
+function swTables(withPts, kind, cfg) {
+  // the selected point, if it belongs to a sweep: its numbers and a CFD check
+  const d = S.designs.find(x => x.id === selectedId), se = d && withPts.find(s => s[kind].some(x => x.id === d.id));
+  if (!se) setHTML($('#swSelBox'), '');
+  else {
+    const c = cfdOf(d), canQ = FULL() && (!c.state || c.state === 'cancelled' || c.state === 'failed');
+    setHTML($('#swSelBox'), `<div class="cfdbox"><div class="row"><span class="swatch" style="background:${se.color}"></span>
+      <b>#${d.id} ${escapeHtml(d.naca)}</b><span class="sub">${fmtRe(d.re)}, α ${d.aoa}°: Cl ${d.cl.toFixed(3)}, Cd ${d.cd_counts.toFixed(1)} counts,
+      L/D ${d.ld != null ? d.ld.toFixed(1) : '–'}</span>${trustBadges(d)}<div class="spacer"></div>
+      ${canQ ? `<button id="swCfd">Check it in CFD</button>` : cfdBadge(d)}<button id="swOpen">Open in Designer</button></div>
+      ${d.flag ? `<div class="flagline">${Object.values(d.flag_reasons || { x: d.flag_reason }).map(r => '⚠ ' + escapeHtml(r)).join('<br>')}</div>` : ''}
+      ${canQ ? `<div class="sub">CFD takes about ${cfdMinutes(d)} min${Math.abs(d.aoa) > 10 ? ' above 10° (twice the iterations)' : ''}, in the background.</div>` : ''}</div>`);
+    if ($('#swCfd')) $('#swCfd').onclick = () => api('/api/cfd/queue', { id: d.id }).catch(e => say(e.message));
+    $('#swOpen').onclick = () => { setLTab('design'); $('#moreBox').open = true; };
+  }
+  if (!withPts.length) { setHTML($('#swSummary'), ''); $('#swFoot').textContent = ''; return; }
+  const sw = s => `<span class="swatch" style="background:${s.color}"></span>${escapeHtml(s.s.naca)}`;
+  const nf = pts => { const f = pts.filter(x => x.flag).length; return f ? `${f} of ${pts.length}` : `0 of ${pts.length}`; };
+  if (kind === 'polar') {
+    const aD = S.settings.aoa;
+    const rows = withPts.map(s => {
+      const pts = s.polar, pk = peakOf(pts), atD = pts.find(x => Math.abs(x.aoa - aD) < 1e-6);
+      if (pts.length < 3) return `<tr><td class="l">${sw(s)}</td><td>${atD ? atD.cl.toFixed(3) : '–'}</td><td>–</td>
+        <td class="l">not swept yet</td><td>–</td><td>–</td><td>${nf(pts)}</td></tr>`;
+      const best = pts.filter(x => x.ld != null).reduce((a, b) => (b.ld > a.ld ? b : a), pts[0]);
+      const last = pts[pts.length - 1], rising = !pk.inside;
+      const margin = !(aD >= cfg.aoa_from && aD <= cfg.aoa_to) ? '–' : rising ? `more than ${+(last.aoa - aD).toFixed(2)}°` : `${signed(pk.d.aoa - aD, 1)}°`;
+      return `<tr><td class="l">${sw(s)}</td><td>${atD ? atD.cl.toFixed(3) : '–'}</td>
+        <td>${rising ? '≥ ' : ''}${pk.d.cl.toFixed(3)}${pk.d.flag ? ' <span class="badge flag" title="The point with the most lift is flagged: check it in CFD">flagged</span>' : ''}</td>
+        <td class="l">${rising ? `still rising at ${last.aoa}°` : `${pk.d.aoa}°`}</td><td>${margin}</td>
+        <td>${best && best.ld != null ? `${best.ld.toFixed(1)} at ${best.aoa}°` : '–'}</td><td>${nf(pts)}</td></tr>`;
+    }).join('');
+    setHTML($('#swSummary'), `<table class="mini wide"><tr><th class="l">Design</th><th>Cl at ${aD}°</th><th>Most lift</th><th class="l">at α</th>
+      <th title="From the design point's angle to the angle of most lift">Margin to the peak</th><th>Best L/D</th><th>Flagged</th></tr>${rows}</table>`);
+    $('#swFoot').textContent = 'Margin to the peak: how many degrees past the design point the lift keeps rising. "Still rising" means no peak' +
+      ' inside the angles swept: sweep further to find it (beyond 15° the model is outside its training data). Near and past the peak' +
+      ' the flow starts to separate: the surrogate is least reliable there and CFD settles it, at about 160 min a run above 10°.';
+  } else {
+    const rD = S.settings.re;
+    const rows = withPts.map(s => {
+      const pts = s.reynolds, lo = pts[0], hi = pts[pts.length - 1], atD = pts.find(x => relEq(x.re, rD));
+      if (pts.length < 2) return `<tr><td class="l">${sw(s)}</td><td>–</td><td>${atD && atD.ld != null ? atD.ld.toFixed(1) : '–'}</td>
+        <td>–</td><td class="l">not swept yet</td><td>${nf(pts)}</td></tr>`;
+      const dcl = atD && lo !== atD ? `${signed(100 * (lo.cl - atD.cl) / Math.abs(atD.cl), 1)}%` : '–';
+      const ld = x => (x && x.ld != null ? x.ld.toFixed(1) + (x.flag ? '*' : '') : '–');
+      return `<tr><td class="l">${sw(s)}</td><td>${ld(lo)}</td><td>${ld(atD)}</td><td>${ld(hi)}</td><td>${dcl}</td><td>${nf(pts)}</td></tr>`;
+    }).join('');
+    const p0 = withPts.map(x => x.reynolds).reduce((a, b) => (b.length > a.length ? b : a)), lo = p0[0], hi = p0[p0.length - 1];
+    setHTML($('#swSummary'), `<table class="mini wide"><tr><th class="l">Design</th><th>L/D at ${fmtM(lo.re)} M</th><th>at ${fmtM(rD)} M</th>
+      <th>at ${fmtM(hi.re)} M</th><th title="Lift at the lowest Reynolds number, relative to the design point">Cl, lowest Re vs design</th><th>Flagged</th></tr>${rows}</table>`);
+    $('#swFoot').textContent = `* flagged. Lower Reynolds numbers mean thicker boundary layers, which separate earlier: a drop in lift as Re falls is` +
+      ` the sign of stall approaching. Below ${S.re_range[0] / 1e6} million the model is outside its training data (shaded), so treat those` +
+      ` points as a guide and check them in CFD; fully turbulent CFD is itself least realistic at low Re, where transition matters.`;
+  }
+}
 
 // ---------------------------------------------------------------- status and controls
 function renderStatus() {
@@ -1749,7 +2336,8 @@ function renderStatus() {
   else bb.style.display = 'none';
   if (S.last_error) { $('#errText').textContent = S.last_error; $('#errBanner').style.display = 'block'; }
   else $('#errBanner').style.display = 'none';
-  const busy = st.evaluating || o.running || S.sensitivity.running;
+  const sw = S.sweeps || {};
+  const busy = st.evaluating || o.running || S.sensitivity.running || sw.running;
   $('#dot').className = 'dot' + (busy || st.busy ? ' busy' : '');
   $('#statusText').textContent = st.text + (busy ? ` (${Math.round(st.elapsed)} s)` : '');
   renderCfdFoot();
@@ -1760,7 +2348,9 @@ function renderStatus() {
   if (!$('#browserRun').hidden) $('#browserRun').disabled = !!(o.running || brBusy);
   $('#stop').disabled = !o.running;
   $('#applyCond').disabled = busy;
-  $('#evalHint').textContent = !b.ready ? '' : st.evaluating && !o.running && !S.sensitivity.running ? 'Running…' : '';
+  if (!$('#evalHint').dataset.flash)
+    $('#evalHint').textContent = !b.ready ? '' : st.evaluating && !o.running && !S.sensitivity.running && !sw.running ? 'Running…' : '';
+  renderSweepStatus(busy);
   const inBrowser = o.running && b.kind === 'static' && o.phase;
   $('#bar').style.width = inBrowser ? `${(100 * (o.frac || 0)).toFixed(1)}%` : o.budget ? `${Math.min(100, 100 * o.evals / o.budget)}%` : '0';
   setHTML($('#optMsg'), !o.message ? '' : (inBrowser
@@ -1777,7 +2367,7 @@ let lastUserScroll = 0;
 for (const ev of ['wheel', 'touchmove', 'keydown', 'mousedown']) addEventListener(ev, () => { lastUserScroll = Date.now(); }, { passive: true });
 function renderAll() {
   const y = window.scrollY, boxes = [...document.querySelectorAll('.scroll, .flaglist')].map(e => [e, e.scrollTop]);
-  renderStatus(); renderPreview(); renderPane(); renderTable(); renderResult();
+  renderStatus(); renderPreview(); renderPane(); renderTable(); renderResult(); renderLeft();
   const restore = () => {
     if (Date.now() - lastUserScroll < 400) return;          // the reader is scrolling: leave it to them
     if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
@@ -1820,6 +2410,7 @@ async function poll() {
       const b = S.bounds;
       for (const k of ['m', 'p', 't']) { $('#' + k + 'r').min = b[k][0]; $('#' + k + 'r').max = b[k][1]; }
       setParams({ m: 2, p: 4, t: 12 });
+      if (window.innerWidth > 600) $('#moreBox').open = true;
       if (window.STATIC) staticSetup();
     }
     if (s.dataset_n !== dsLoaded) loadDataset();

@@ -2,7 +2,9 @@
 // answers the requests it would send to the designer's server, from files exported in advance
 // (data/): a grid of designs scored by the surrogate, the designs checked in CFD, and the CFD runs
 // behind the model. With model/ and graphs/ it can also run the surrogate itself (gnn.js, in Web
-// Workers) on a section's saved mesh. Nothing runs on a server, and nothing a visitor does leaves their browser.
+// Workers) on a section's saved mesh. Nothing runs on a server, and nothing a visitor does leaves their browser,
+// unless the owner's Mac Pro service is named in data/service.json and answers (airfoil_service.py): then the page
+// also meshes any section at any angle there (the model still runs here), sweeps, and queues real CFD checks.
 (function () {
   'use strict';
   window.STATIC = {};
@@ -21,6 +23,74 @@
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json' } });
   const fail = (msg, status = 400) => json({ ok: false, error: msg }, status);
+
+  // ---------------------------------------------------------------- the owner's Mac Pro (airfoil_service.py), if it answers
+  // data/service.json (or ?service=<url>) names it. Connected, the page meshes any section there, sweeps in angle and
+  // Reynolds number, and queues real CFD checks; the model still runs in this browser. Not connected: as before.
+  const SVC = { url: null, ok: false, health: null, error: null, jobs: [], paused: false, cfdMsg: '' };
+  const CLIENT = (() => {
+    try {
+      let c = localStorage.getItem('airfoilClient');
+      if (!c) { c = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`; localStorage.setItem('airfoilClient', c); }
+      return c;
+    } catch (e) { return `tab-${Date.now()}-${Math.random()}`; }
+  })();
+  const LIVE = () => SVC.ok;
+  async function svc(path, body, timeout = 30000) {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeout);
+    try {
+      const r = await realFetch(SVC.url + path, body === undefined ? { signal: ctl.signal, cache: 'no-store' }
+        : { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({ ok: false, error: `the Mac Pro answered ${r.status}` }));
+      if (!r.ok || j.ok === false) throw new Error(j.error || `the Mac Pro answered ${r.status}`);
+      return j;
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('the Mac Pro did not answer in time');
+      if (e instanceof TypeError) throw new Error('the Mac Pro is not reachable right now');
+      throw e;
+    } finally { clearTimeout(timer); }
+  }
+  async function svcInit() {
+    let url = null;
+    try { url = new URLSearchParams(location.search).get('service'); } catch (e) { /* no query string */ }
+    if (!url) {
+      try { const r = await realFetch('data/service.json', { cache: 'no-store' }); if (r.ok) url = (await r.json()).url; } catch (e) { /* none */ }
+    }
+    if (!url) return;
+    SVC.url = String(url).replace(/\/+$/, '');
+    try { SVC.health = await svc('/api/health', undefined, 6000); SVC.ok = !!SVC.health.ok; } catch (e) { SVC.error = e.message; }
+  }
+  // as the designer keys, labels and range-checks a design (designer.design_key, naca_label, _apply_trust)
+  const py4g = v => {           // Python's '%.4g'
+    const [mt, ex] = (+v).toExponential(3).split('e'), e = +ex;
+    if (e < -4 || e >= 4) return `${mt.replace(/\.?0+$/, '')}e${e < 0 ? '-' : '+'}${String(Math.abs(e)).padStart(2, '0')}`;
+    return String(+(+v).toPrecision(4));
+  };
+  const fmtG = v => String(+(+v).toPrecision(6));        // Python's '%g' for these values
+  const designKey = (re, a, m, p, t) => `${py4g(re)}|${(+a).toFixed(3)}|${(+m).toFixed(2)}|${(+p).toFixed(2)}|${(+t).toFixed(2)}`;
+  const nacaLabel = (m, p, t) => ([m, p, t].every(v => Math.abs(v - Math.round(v)) < 1e-9) && t < 100
+    ? `NACA ${Math.round(m)}${Math.round(p)}${String(Math.round(t)).padStart(2, '0')}` : `NACA ${fmtG(m)}/${fmtG(p)}/${fmtG(t)}`);
+  const BOUNDS = { m: [0, 7], p: [0, 7], t: [5, 20] }, RE_RANGE = [2e6, 6e6], AOA_RANGE = [-5, 15];   // designer.py
+  const LIMITS = { m: [0, 9.5], p: [0, 9], t: [3, 30], aoa: [-10, 20], re: [2e5, 1e7] };           // airfoil_service.py
+  const SWEEP = { max_designs: 8, max_values: 41, max_points: 400, aoa: [-10, 20], re: [0.2e6, 10e6] };
+  const r2 = v => Math.round(v * 100) / 100, r3 = v => Math.round(v * 1000) / 1000, re4 = v => +(+v).toPrecision(4);
+  function rangeFlag(d) {
+    const out = [];
+    for (const [k, name] of [['m', 'camber'], ['p', 'camber position'], ['t', 'thickness']]) {
+      const [lo, hi] = BOUNDS[k];
+      if (!(lo - 1e-9 <= d[k] && d[k] <= hi + 1e-9)) out.push(`${name} ${fmtG(d[k])} (range ${fmtG(lo)}–${fmtG(hi)})`);
+    }
+    if (!(RE_RANGE[0] <= d.re && d.re <= RE_RANGE[1])) out.push(`Re ${fmtG(d.re / 1e6)} million (range ${fmtG(RE_RANGE[0] / 1e6)}–${fmtG(RE_RANGE[1] / 1e6)})`);
+    if (!(AOA_RANGE[0] <= d.aoa && d.aoa <= AOA_RANGE[1])) out.push(`α ${fmtG(d.aoa)}° (range ${fmtG(AOA_RANGE[0])} to ${fmtG(AOA_RANGE[1])})`);
+    return out.length ? ('outside the training ranges: ' + out.join(', ')).replace(/-/g, '−') : null;
+  }
+  function checkSection(x) {    // what the Mac Pro accepts
+    for (const k of ['m', 'p', 't', 'aoa', 're']) {
+      const v = x[k], [lo, hi] = LIMITS[k];
+      if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${{ m: 'camber', p: 'camber position', t: 'thickness', aoa: 'angle', re: 'Reynolds number' }[k]} must be between ${k === 're' ? `${lo / 1e6} and ${hi / 1e6} million` : `${lo} and ${hi}`}`);
+    }
+    if (x.m > 0 && x.p < 1) throw new Error('a cambered section needs a camber position of at least 1 tenth');
+  }
   const file = async (name, kind = 'json') => {
     if (!cache[name]) cache[name] = realFetch('data/' + name).then(r => {
       if (!r.ok) throw new Error(`data/${name}: ${r.status}`);
@@ -38,6 +108,14 @@
       st.designs.push({ ...e, id: st.nextId++, backend: 'static', created: grid.built, seconds: 0, _src: { kind: 'example', i } });
     });
     st.status = { text: `Ready: ${grid.designs.length} designs precomputed`, since: Date.now() / 1000, busy: false };
+    st.sweeps = { running: false, stop: false, done: 0, total: 0, new: 0, failed: 0, message: '', designs: [], polar: null, reynolds: null };
+    await svcInit();
+    if (LIVE()) {
+      st.status = { text: `Ready: ${grid.designs.length} designs precomputed, and the owner's Mac Pro is connected: any section and angle, sweeps and CFD checks`,
+                    since: Date.now() / 1000, busy: false };
+      await pollJobs();
+      setTimeout(jobsLoop, 10000);
+    }
     bump();
   })();
 
@@ -204,6 +282,352 @@
     bump();
   }
 
+  // ---------------------------------------------------------------- connected to the Mac Pro: any section, any angle
+  // The Mac Pro meshes the section at its angle (about a minute; the mesh does not depend on Re), sends the web
+  // version's 4 graphs, and the 5 models run here on them, with the trust check; the Mac Pro then draws the pressure
+  // field from the models' nodal Cp (scipy, as the desktop app does). Designs on the precomputed grid are read as before.
+  let liveBusy = false, liveStop = false;
+  const macproSurfaces = new Map();                   // CFD job -> its surface pressure (a promise)
+  const say = (text, busy = true) => { st.status = { text, since: Date.now() / 1000, busy }; bump(); };
+  function gridRecord(x) {
+    if (x.re !== D.grid.re || !D.grid.aoas.includes(x.aoa)) return null;
+    const rec = D.byKey.get(keyOf(x.aoa, x.m, x.m === 0 ? 0 : x.p, x.t));
+    return rec || null;
+  }
+  async function meshOnMacPro(x, tell) {
+    let r = await svc('/api/mesh', { aoa: x.aoa, m: x.m, p: x.p, t: x.t });
+    const t0 = Date.now(), name = r.name;
+    while (r.state !== 'done') {
+      if (liveStop) throw new Error('stopped');
+      if (r.state === 'failed') throw new Error(`meshing ${x.naca} at ${fmtG(x.aoa)}° failed on the Mac Pro: ${String(r.error || '').trim().split('\n').slice(-2).join(' ')}`);
+      if (Date.now() - t0 > 20 * 60000) throw new Error('meshing on the Mac Pro took more than 20 minutes');
+      tell(`Meshing ${x.naca} at α ${fmtG(x.aoa)}° on the Mac Pro: ${r.state === 'queued' ? 'waiting for a free slot' : 'blockMesh and conversion'}, ${Math.round((Date.now() - t0) / 1000)} s`);
+      await sleep(1500);
+      r = await svc(`/api/mesh/${encodeURIComponent(name)}`, undefined, 15000);
+    }
+    tell(`Downloading the mesh of ${x.naca} from the Mac Pro`);
+    const graphs = await svc(`/api/graphs/${encodeURIComponent(name)}.json`, undefined, 60000);
+    return { graphs, mesh_s: (Date.now() - t0) / 1000 };
+  }
+  const b64f32 = a => {
+    const u8 = new Uint8Array(Float32Array.from(a).buffer);
+    let s = '';
+    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    return btoa(s);
+  };
+  // dataset_view.surface_json: the wall as one contour, upper trailing edge -> leading edge -> lower trailing edge
+  function wallOrder(G) {
+    const iu = [], il = [];
+    for (let i = 0; i < G.nWall; i++) (G.ny[i] < 0 ? iu : il).push(i);
+    iu.sort((a, b) => G.xs[b] - G.xs[a]);
+    il.sort((a, b) => G.xs[a] - G.xs[b]);
+    return [iu.concat(il), iu.length];
+  }
+  async function liveSurfaceAndField(d, extra) {
+    const G = extra.mesh, cp = extra.cp_mean, rd = (v, k) => Math.round(v * 10 ** k) / 10 ** k;
+    const [order, nUp] = wallOrder(G);
+    Object.defineProperty(d, '_surface', { value: { x: order.map(i => rd(G.xs[i], 5)), y: order.map(i => rd(G.ys[i], 5)),
+      cp: order.map(i => rd(cp[i], 4)), n_upper: nUp, std: order.map(i => rd(extra.cp_std_wall[i], 4)) }, writable: true });
+    d.surface = true;
+    const [x0, x1, y0, y1] = [-0.5, 1.5, -0.5, 0.5], pad = 0.05, xs = [], ys = [], cs = [];
+    for (let i = 0; i < G.n; i++) {
+      const x = G.xs[i], y = G.ys[i];
+      if (x > x0 - pad && x < x1 + pad && y > y0 - pad && y < y1 + pad) { xs.push(x); ys.push(y); cs.push(cp[i]); }
+    }
+    try {
+      const f = await svc('/api/field', { x: b64f32(xs), y: b64f32(ys), cp: b64f32(cs), outline_x: b64f32(order.map(i => G.xs[i])),
+                                          outline_y: b64f32(order.map(i => G.ys[i])), nx: 320, ny: 160 }, 60000);
+      const bin = atob(f.data), u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      Object.defineProperty(d, '_field', { value: u8.buffer, writable: true });
+      d.field = f.meta;
+    } catch (e) { d.field_error = e.message; }       // the numbers stand without the picture
+  }
+  // one design at (re, aoa, m, p, t): from the table, from the grid, or meshed on the Mac Pro and computed here
+  async function liveDesign(x, source, force) {
+    checkSection(x);
+    const key = designKey(x.re, x.aoa, x.m, x.p, x.t), naca = nacaLabel(x.m, x.p, x.t);
+    const have = st.designs.find(d => d.key === key && !d.error && d.cl != null);
+    if (have && !force) return [have, false];
+    const grid = gridRecord(x);
+    if (grid) return addDesign(grid, source);
+    const t0 = performance.now();
+    const m = await meshOnMacPro({ ...x, naca }, text => say(text));
+    if (liveStop) throw new Error('stopped');
+    const rec = { key, naca, ...x, graphs: m.graphs };
+    const res = await browserResult(rec, (f, msg) => say(`${naca} at α ${fmtG(x.aoa)}°, Re ${fmtG(x.re / 1e6)} million: ${msg}`));
+    const d = { key, naca, m: x.m, p: x.p, t: x.t, re: x.re, aoa: x.aoa, id: st.nextId++, source, backend: 'static', computed: 'browser',
+                created: new Date().toISOString().slice(0, 19), mesh_s: Math.round(m.mesh_s * 10) / 10, graphs: 4, graph_nodes: res.nodes,
+                _src: { kind: 'live', key } };
+    for (const k of BROWSER_KEYS) if (res[k] !== undefined) d[k] = res[k];
+    d.flags = [...(d.flags || [])]; d.flag_reasons = { ...(d.flag_reasons || {}) };
+    const rf = rangeFlag(d);                          // the trust check's input check (the browser ran the other two)
+    d.in_range = !rf;
+    if (rf) {
+      d.flag_reasons = { range: rf, ...d.flag_reasons }; d.flags = ['range', ...d.flags.filter(f => f !== 'range')];
+      d.flag = true; d.flag_reason = Object.values(d.flag_reasons).join('; ');
+    }
+    say(`${naca}: drawing its pressure field on the Mac Pro`);
+    await liveSurfaceAndField(d, res._extra);
+    d.seconds = Math.round((performance.now() - t0) / 100) / 10;
+    st.designs.push(d);
+    bump();
+    return [d, true];
+  }
+  async function liveEvaluate(body) {
+    if (liveBusy || st.sweeps.running) return fail('Another estimate is under way: wait for it to finish.');
+    if (st.optimiser.running) return fail('The optimiser is running: wait for it to finish.');
+    const m = r2(+body.m), x = { m, p: m === 0 ? 0 : r2(+body.p), t: r2(+body.t),
+      aoa: r3(body.aoa != null ? +body.aoa : st.settings.aoa), re: re4(body.re != null ? +body.re : st.settings.re) };
+    try { checkSection(x); } catch (e) { return fail(e.message.charAt(0).toUpperCase() + e.message.slice(1) + '.'); }
+    liveBusy = true; liveStop = false;
+    (async () => {
+      try {
+        const [d, isNew] = await liveDesign(x, 'manual', !!body.force);
+        say(isNew ? (d.computed === 'browser' ? `${d.naca}: meshed on the Mac Pro in ${Math.round(d.mesh_s)} s, the 5 models ran in your browser (${Math.round(d.seconds)} s in all)`
+          : `${d.naca}: precomputed answer`) : `${d.naca}: already on the table`, false);
+      } catch (e) {
+        st.last_error = e.message === 'stopped' ? null : `Could not estimate this design: ${e.message}`;
+        say(e.message === 'stopped' ? 'Stopped' : 'Ready', false);
+      } finally { liveBusy = false; liveStop = false; bump(); }
+    })();
+    return json({ ok: true });
+  }
+
+  // ---------------------------------------------------------------- connected: CFD checks on the Mac Pro
+  // Every visitor sees the same queue and results (kept on the Mac Pro); the verdicts are worked out here, by the
+  // desktop app's rules (cfd.judge), against the prediction stored with each run.
+  const PRED_KEYS = ['cl', 'cd', 'cd_counts', 'ld', 'disagreement', 'disagreement_on', 'le_risk', 'le_risk_side', 'cp_min',
+                     'spread_cl', 'spread_cd', 'spread_fields', 'flags', 'flag_reasons', 'flag_reason', 'naca', 'source', 'computed'];
+  function judge(d, limits) {
+    const c = d.cfd || {};
+    if (c.state !== 'done' || d.error || c.cl == null) return;
+    const unsteady = c.status === 'not converged', useMean = unsteady && c.cl_mean != null;
+    const refCl = useMean ? c.cl_mean : c.cl, refCd = useMean ? c.cd_mean : c.cd;
+    const errCl = Math.abs(d.cl - refCl), errCd = Math.abs(d.cd - refCd) * 1e4;
+    const wrongCd = errCd > limits.cd_counts, wrongCl = errCl > limits.cl, wrong = wrongCd || wrongCl;
+    const le = !!c.le_separation, checks = {}, fired = new Set(d.flags || []);
+    for (const k of ['range', 'disagreement', 'separation']) {
+      const claim = k === 'separation' ? le : wrong;
+      if (fired.has(k)) checks[k] = claim ? 'warranted' : 'false alarm';
+      else if (claim && k !== 'range') checks[k] = 'missed';
+    }
+    const verdict = d.flag ? (wrong || le ? 'warranted' : 'false alarm') : (wrong || le ? 'missed' : 'confirmed');
+    const why = [];
+    if (wrongCd) why.push(`drag off by ${errCd.toFixed(1)} counts (limit ${fmtG(limits.cd_counts)})`);
+    if (wrongCl) why.push(`lift off by ${errCl.toFixed(3)} (limit ${fmtG(limits.cl)})`);
+    if (le) why.push(`the CFD separates near the leading edge (${c.separation})`);
+    if (!why.length) why.push(`within the limits: drag off by ${errCd.toFixed(1)} counts, lift by ${errCl.toFixed(3)}, and no leading-edge separation in the CFD`);
+    Object.assign(c, { ref_cl: refCl, ref_cd: refCd, ref_is_mean: useMean, err_cl: Math.round(errCl * 1e4) / 1e4,
+                       err_cd_counts: Math.round(errCd * 100) / 100, wrong, checks, verdict, verdict_why: why.join('; ') });
+  }
+  function jobCfd(j) {
+    const c = { state: j.state, stage: j.stage, iteration: j.iteration, end_iter: j.end_iter, queued_at: j.queued_at,
+                started: j.started, ended: j.ended, case: j.case, message: j.message || '', where: 'macpro', job: j.id, mine: !!j.mine, np: j.np };
+    if (j.result) Object.assign(c, j.result);
+    return c;
+  }
+  function mergeJobs(jobs) {
+    let changed = false;
+    for (const j of jobs) {
+      if (st.designs.some(x => x.key === j.key && x._src.kind === 'example')) continue;     // checked with the desktop app
+      let d = st.designs.find(x => x.key === j.key && !x.error);
+      if (!d) {
+        const pr = j.prediction || {};
+        if (pr.cl == null || pr.cd == null) continue;                                       // nothing to judge it against
+        d = { ...pr, key: j.key, naca: j.naca, m: j.m, p: j.p, t: j.t, re: j.re, aoa: j.aoa, id: st.nextId++, backend: 'static',
+              source: pr.source || 'cfd', created: new Date((j.queued_at || Date.now() / 1000) * 1000).toISOString().slice(0, 19), seconds: 0,
+              flags: pr.flags || [], flag: !!(pr.flags || []).length, flag_reasons: pr.flag_reasons || {},
+              flag_reason: Object.values(pr.flag_reasons || {}).join('; '), _src: { kind: 'cfd', job: j.id } };
+        if (d.cd_counts == null) d.cd_counts = d.cd * 1e4;
+        if (d.ld == null) d.ld = d.cl / d.cd;
+        st.designs.push(d);
+        changed = true;
+      }
+      const prev = JSON.stringify(d.cfd || null);
+      d.cfd = jobCfd(j);
+      judge(d, st.settings.limits);
+      if (JSON.stringify(d.cfd) !== prev) changed = true;
+    }
+    if (changed) bump();
+  }
+  async function pollJobs() {
+    if (!LIVE()) return;
+    try {
+      const s = await svc(`/api/state?client=${encodeURIComponent(CLIENT)}`, undefined, 15000);
+      SVC.jobs = s.jobs || []; SVC.paused = !!s.paused;
+      if (SVC.error) { SVC.error = null; bump(); }
+      mergeJobs(SVC.jobs);
+    } catch (e) {
+      if (SVC.error !== e.message) { SVC.error = e.message; bump(); }
+    }
+  }
+  function jobsLoop() {
+    const active = (SVC.jobs || []).some(j => ['queued', 'running', 'converting'].includes(j.state));
+    pollJobs().finally(() => setTimeout(jobsLoop, active ? 10000 : 60000));
+  }
+  async function queueCfd(d) {
+    const c = d.cfd || {};
+    if (['queued', 'running', 'converting', 'done'].includes(c.state)) throw new Error(`${d.naca} is already ${c.state === 'done' ? 'checked' : 'in the CFD queue'}.`);
+    if (d.cl == null) throw new Error('Estimate the design first.');
+    const pred = {};
+    for (const k of PRED_KEYS) if (d[k] !== undefined) pred[k] = d[k];
+    const r = await svc('/api/cfd', { re: d.re, aoa: d.aoa, m: d.m, p: d.p, t: d.t, client: CLIENT, prediction: pred });
+    SVC.jobs = SVC.jobs.filter(j => j.id !== r.job.id).concat([r.job]);
+    mergeJobs([r.job]);
+    return r.job;
+  }
+  function cfdMsg(text) { SVC.cfdMsg = text; bump(); }
+  async function cfdRoute(path, body) {
+    try {
+      if (path === '/api/cfd/queue') {
+        const d = designById(+body.id);
+        if (!d) return fail('No such design.');
+        const j = await queueCfd(d);
+        cfdMsg(`CFD of ${d.naca} ${j.state === 'queued' ? 'queued on the Mac Pro' : `already on the Mac Pro (${j.state})`}.`);
+        setTimeout(pollJobs, 1500);
+        return json({ ok: true });
+      }
+      if (path === '/api/cfd/cancel') {
+        const d = designById(+body.id), c = (d && d.cfd) || {};
+        if (!c.job) return fail('Nothing to cancel for this design.');
+        const r = await svc(`/api/cfd/${c.job}/cancel`, { client: CLIENT });
+        mergeJobs([r.job]);
+        cfdMsg(`CFD of ${d.naca} cancelled.`);
+        return json({ ok: true });
+      }
+      if (path === '/api/cfd/queue_flagged') {
+        const items = flaggedOnSite().items, keys = Array.isArray(body.keys) ? body.keys : null;
+        const picks = keys ? keys.map(k => items.find(x => x.key === k)).filter(Boolean) : items.slice(0, Math.max(1, Math.min(100, +body.n || 5)));
+        let n = 0, stop = '';
+        for (const rec of picks) {
+          const [d] = addDesign(rec, 'flagged');
+          try { await queueCfd(d); n += 1; } catch (e) { stop = e.message; if (/full|already have/.test(stop)) break; }
+        }
+        cfdMsg(`Queued ${n} flagged design${n === 1 ? '' : 's'} for CFD on the Mac Pro` + (stop ? `. ${stop}` : '.'));
+        setTimeout(pollJobs, 1500);
+        return json({ ok: true });
+      }
+      if (path === '/api/cfd/scan') { await pollJobs(); return json({ ok: true }); }
+      return fail('Not available in the web version.', 404);
+    } catch (e) {
+      return fail(e.message);
+    }
+  }
+
+  // ---------------------------------------------------------------- connected: sweeps (designer.py's, run here)
+  function sweepValues(lo, hi, step, what) {
+    lo = +lo; hi = +hi; step = +step;
+    if (!(step > 0)) throw new Error(`The ${what} step must be positive.`);
+    if (!(hi > lo)) throw new Error(`The ${what} range must go from a lower value to a higher one.`);
+    const n = Math.floor((hi - lo) / step + 1e-9), v = [];
+    for (let i = 0; i <= n; i++) v.push(lo + i * step);
+    if (hi - v[v.length - 1] > 1e-9 * Math.max(1, Math.abs(hi))) v.push(hi);
+    if (v.length > SWEEP.max_values) throw new Error(`That is ${v.length} ${what} values: ${SWEEP.max_values} at most, so take a larger step.`);
+    return v;
+  }
+  async function sweepRoute(path, body) {
+    const w = st.sweeps, lst = w.designs;
+    try {
+      if (path === '/api/sweep/add') {
+        for (const x of body.designs || []) {
+          const m = r2(+x.m), p = r2(+x.p), t = r2(+x.t);
+          if (!(m >= 0 && m <= 9.5 && p >= 0 && p <= 9 && t >= 3 && t <= 30) || (m > 0 && p < 1))
+            throw new Error(`${nacaLabel(m, p, t)} is not a NACA 4-digit section the mesher can make.`);
+          const k = `${m.toFixed(2)}|${p.toFixed(2)}|${t.toFixed(2)}`;
+          if (lst.some(s => s.key === k)) continue;
+          if (lst.length >= SWEEP.max_designs) throw new Error(`Up to ${SWEEP.max_designs} designs can be swept: remove one first.`);
+          const used = new Set(lst.map(s => s.c));
+          let c = 0; while (used.has(c)) c++;
+          lst.push({ key: k, m, p, t, naca: nacaLabel(m, p, t), c });
+        }
+      } else if (path === '/api/sweep/remove' || path === '/api/sweep/clear') {
+        if (w.running) throw new Error('Wait for the sweep to finish, or stop it.');
+        w.designs = path === '/api/sweep/clear' ? [] : lst.filter(s => s.key !== body.key);
+      } else if (path === '/api/sweep/run') {
+        startSweep(body);
+      } else return fail('Not available in the web version.', 404);
+      bump();
+      return json({ ok: true });
+    } catch (e) {
+      return fail(e.message);
+    }
+  }
+  function startSweep(body) {
+    const kinds = ['polar', 'reynolds'].filter(k => (body.kinds || []).includes(k));
+    if (!kinds.length) throw new Error('Tick the lift curve, the Reynolds sweep or both.');
+    const cfg = {}, values = {};
+    if (kinds.includes('polar')) {
+      const pl = body.polar, re = re4(pl.re), a0 = +pl.aoa_from, a1 = +pl.aoa_to, da = +pl.aoa_step;
+      if (!(SWEEP.re[0] <= re && re <= SWEEP.re[1])) throw new Error(`Reynolds number between ${SWEEP.re[0] / 1e6} and ${SWEEP.re[1] / 1e6} million.`);
+      if (!(SWEEP.aoa[0] <= a0 && a1 <= SWEEP.aoa[1])) throw new Error(`Angles between ${SWEEP.aoa[0]} and ${SWEEP.aoa[1]}°.`);
+      if (da < 0.25) throw new Error('An angle step of at least 0.25°: each angle needs its own mesh.');
+      values.polar = sweepValues(a0, a1, da, 'angle').map(r3);
+      cfg.polar = { re, aoa_from: r3(a0), aoa_to: r3(a1), aoa_step: r3(da) };
+    }
+    if (kinds.includes('reynolds')) {
+      const rr = body.reynolds, aoa = r3(+rr.aoa), q0 = +rr.re_from, q1 = +rr.re_to, dq = +rr.re_step;
+      if (!(SWEEP.aoa[0] <= aoa && aoa <= SWEEP.aoa[1])) throw new Error(`An angle between ${SWEEP.aoa[0]} and ${SWEEP.aoa[1]}°.`);
+      if (!(SWEEP.re[0] <= q0 && q1 <= SWEEP.re[1])) throw new Error(`Reynolds numbers between ${SWEEP.re[0] / 1e6} and ${SWEEP.re[1] / 1e6} million.`);
+      if (dq < 0.05e6) throw new Error('A Reynolds step of at least 0.05 million.');
+      values.reynolds = [...new Set(sweepValues(q0, q1, dq, 'Reynolds').map(re4))].sort((a, b) => a - b);
+      cfg.reynolds = { aoa, re_from: re4(q0), re_to: re4(q1), re_step: re4(dq) };
+    }
+    const st_ = st.sweeps;
+    if (liveBusy || st_.running) throw new Error('Wait for the estimate or sweep under way to finish.');
+    if (st.optimiser.running) throw new Error('Wait for the optimiser to finish.');
+    if (!st_.designs.length) throw new Error('Add designs to sweep first: Add to sweeps in the Designer tab, or the Optimiser tab\'s list.');
+    const plan = [], seen = new Set();
+    for (const s of st_.designs) {     // the Reynolds sweep first: one mesh at its angle, then only predictions
+      const pts = (values.reynolds || []).map(r => [r, cfg.reynolds.aoa]).concat((values.polar || []).map(a => [cfg.polar.re, a]));
+      for (const [re, aoa] of pts) {
+        const k = designKey(re, aoa, s.m, s.p, s.t);
+        if (!seen.has(k)) { seen.add(k); plan.push({ s, re, aoa }); }
+      }
+    }
+    if (plan.length > SWEEP.max_points) throw new Error(`That is ${plan.length} designs to score: ${SWEEP.max_points} at most. Take larger steps.`);
+    Object.assign(st_, { running: true, stop: false, done: 0, total: plan.length, new: 0, failed: 0, message: 'Starting', ...cfg });
+    runSweep(plan);
+  }
+  async function runSweep(plan) {
+    const w = st.sweeps;
+    liveBusy = true; liveStop = false;
+    const meshKey = q => `${q.aoa}|${q.s.m}|${q.s.p}|${q.s.t}`, asked = new Set();
+    const ahead = i => {        // ask the Mac Pro for the next few meshes now, so they are ready when the browser gets there
+      for (let j = i; j < Math.min(plan.length, i + 6); j++) {
+        const q = plan[j], k = meshKey(q);
+        const x = { re: q.re, aoa: q.aoa, m: q.s.m, p: q.s.m === 0 ? 0 : q.s.p, t: q.s.t };
+        if (asked.has(k) || gridRecord(x) || st.designs.some(d => d.key === designKey(x.re, x.aoa, x.m, x.p, x.t))) continue;
+        asked.add(k);
+        svc('/api/mesh', { aoa: x.aoa, m: x.m, p: x.p, t: x.t }).catch(() => {});
+      }
+    };
+    try {
+      for (let i = 0; i < plan.length; i++) {
+        if (w.stop) break;
+        const { s, re, aoa } = plan[i];
+        ahead(i);
+        w.message = `${s.naca} at Re ${fmtG(re / 1e6)} million, α ${fmtG(aoa)}° (${i + 1} of ${plan.length})`;
+        bump();
+        try {
+          const [, isNew] = await liveDesign({ re, aoa, m: s.m, p: s.m === 0 ? 0 : s.p, t: s.t }, 'sweep');
+          w.new += isNew ? 1 : 0;
+        } catch (e) {
+          if (e.message === 'stopped' || w.stop) break;
+          w.failed += 1;
+          st.last_error = `Sweep point ${s.naca} at ${fmtG(aoa)}°: ${e.message}`;
+        }
+        w.done = i + 1;
+        bump();
+      }
+      const nDes = new Set(plan.map(q => q.s.key)).size;
+      w.message = `${w.stop ? 'Stopped' : 'Done'}: ${w.done} of ${w.total} points for ${nDes} design${nDes === 1 ? '' : 's'} (${w.new} newly scored${w.failed ? `, ${w.failed} failed` : ''}).`;
+    } finally {
+      w.running = false; liveBusy = false; liveStop = false;
+      say('Ready', false);
+    }
+  }
+
   // ---------------------------------------------------------------- the server's API, answered here
   function snapshot() {
     const g = D.grid, A = g.axes;
@@ -211,13 +635,18 @@
       version: st.version, settings: st.settings,
       backend: { ready: true, error: null, name: g.model.name, detail: g.browser ? 'answers saved; runs in your browser too' : 'answers computed in advance', kind: 'static', members: g.model.members },
       calibration: { state: 'done', ...g.calibration },
-      status: { ...st.status, elapsed: st.optimiser.running ? (Date.now() - st.optimiser.started) / 1000 : 0, evaluating: false },
+      status: { ...st.status, elapsed: st.optimiser.running ? (Date.now() - st.optimiser.started) / 1000
+        : liveBusy ? (Date.now() / 1000 - st.status.since) : 0, evaluating: !!liveBusy },
       optimiser: st.optimiser, sensitivity: { running: false }, sens_params: {},
-      cfd: { kind: 'static', message: '', retrain: null, workdir: '', user_cases: '', train_list: '' },
+      cfd: LIVE() ? { kind: 'macpro', message: SVC.cfdMsg || (SVC.error ? `The Mac Pro: ${SVC.error}` : ''), retrain: null, workdir: '',
+                      user_cases: '', train_list: '', run: { host: 'macpro', np: SVC.health.cfd.np, jobs: SVC.health.cfd.jobs },
+                      service: { max: SVC.health.cfd.max, per_browser: SVC.health.cfd.per_browser, paused: SVC.paused } }
+        : { kind: 'static', message: '', retrain: null, workdir: '', user_cases: '', train_list: '' },
       flagged: flaggedOnSite(), flagq: { running: false, message: '' },
       last_error: st.last_error,
-      bounds: { m: [Math.min(...A.m), Math.max(...A.m)], p: [Math.min(...A.p), Math.max(...A.p)], t: [Math.min(...A.t), Math.max(...A.t)] },
-      re_range: [g.re, g.re], aoa_range: [Math.min(...g.aoas), Math.max(...g.aoas)],
+      bounds: LIVE() ? BOUNDS : { m: [Math.min(...A.m), Math.max(...A.m)], p: [Math.min(...A.p), Math.max(...A.p)], t: [Math.min(...A.t), Math.max(...A.t)] },
+      re_range: LIVE() ? RE_RANGE : [g.re, g.re], aoa_range: LIVE() ? AOA_RANGE : [Math.min(...g.aoas), Math.max(...g.aoas)],
+      ...(LIVE() ? { sweeps: st.sweeps, sweep_limits: SWEEP } : {}),
       opt_bounds: { m: [Math.min(...A.m), Math.max(...A.m)], p: [Math.min(...A.p), Math.max(...A.p)], t: [Math.min(...A.t), Math.max(...A.t)] },
       designs: st.designs, now: Date.now() / 1000, dataset_n: D.dataset.length,
     };
@@ -229,7 +658,7 @@
     const left = all.filter(d => !checked.has(keyOf(d.aoa, d.m, d.p, d.t)))
       .map(d => ({ ...d, where: 'site' }))
       .sort((a, b) => (b.flags || []).length - (a.flags || []).length || (b.disagreement || 0) - (a.disagreement || 0));
-    return { count: left.length, site: left.length, site_total: all.length, items: left };
+    return { count: left.length, site: left.length, site_total: all.length, items: left, pick: LIVE() };
   }
   const designById = id => st.designs.find(d => d.id === id);
 
@@ -251,6 +680,7 @@
   async function field(id) {
     const d = designById(id);
     if (!d || !d.field) return fail('no field', 404);
+    if (d._field) return new Response(d._field.slice(0), { headers: { 'Content-Type': 'application/octet-stream' } });
     const f = d.field, ctx = await atlas(d._src.kind === 'example' ? 'examples_fields.png' : `fields_a${d.aoa}.png`);
     const cols = f.cols || 8, x = (f.i % cols) * f.nx, y = Math.floor(f.i / cols) * f.ny;
     const px = ctx.getImageData(x, y, f.nx, f.ny).data, n = f.nx * f.ny, q16 = new Uint16Array(n);
@@ -260,11 +690,17 @@
   async function surface(part) {
     const cfd = part.endsWith('_cfd'), d = designById(parseInt(part, 10));
     if (!d) return fail('no such design', 404);
+    if (cfd && d.cfd && d.cfd.job && d.cfd.surface && LIVE()) {      // a CFD check run on the Mac Pro
+      if (!macproSurfaces.has(d.cfd.job)) macproSurfaces.set(d.cfd.job, svc(`/api/cfd/${d.cfd.job}/surface`, undefined, 30000));
+      try { return json(await macproSurfaces.get(d.cfd.job)); } catch (e) { macproSurfaces.delete(d.cfd.job); return fail(e.message, 404); }
+    }
     if (d._src.kind === 'example') {
       const s = (cfd ? D.examples.cfd_surfaces : D.examples.surfaces)[String(d._src.i)];
       return s ? json(s) : fail('not exported', 404);
     }
     if (cfd) return fail('this design has no CFD check', 404);
+    if (d._surface) return json(d._surface);
+    if (d._src.kind !== 'grid') return fail('no surface pressure for this design', 404);
     const s = (await file(`surfaces_a${d.aoa}.json`))[d.key];
     return s ? json(s) : fail('not exported', 404);
   }
@@ -283,6 +719,20 @@
       return c && meta ? json({ ...meta, ...c })
         : fail('The web version includes the surface pressure of the validation runs, the separation study and the training runs near its angles, not of this one.');
     }
+    if (path === '/api/evaluate' && LIVE()) return liveEvaluate(body);
+    if (path === '/api/settings' && LIVE()) {
+      const re = re4(body.re != null ? +body.re : st.settings.re), aoa = r3(body.aoa != null ? +body.aoa : st.settings.aoa);
+      if (!(re >= LIMITS.re[0] && re <= LIMITS.re[1])) return fail(`Reynolds number between ${LIMITS.re[0] / 1e6} and ${LIMITS.re[1] / 1e6} million.`);
+      if (!(aoa >= LIMITS.aoa[0] && aoa <= LIMITS.aoa[1])) return fail(`Angle of attack between ${LIMITS.aoa[0]} and ${LIMITS.aoa[1]}°.`);
+      st.settings = { ...st.settings, re, aoa };
+      const onGrid = re === D.grid.re && D.grid.aoas.includes(aoa);
+      st.status = { text: `Re ${fmtG(re / 1e6)} million, α ${fmtG(aoa)}°: ` + (onGrid ? 'precomputed designs shown; others are meshed on the Mac Pro'
+        : 'no precomputed designs here: each estimate is meshed on the Mac Pro and computed in your browser'), since: Date.now() / 1000, busy: false };
+      bump();
+      return json({ ok: true });
+    }
+    if (path.startsWith('/api/sweep/') && LIVE()) return sweepRoute(path, body);
+    if (path.startsWith('/api/cfd/') && LIVE()) return cfdRoute(path, body);
     if (path === '/api/evaluate') {
       const x = snap(body.m, body.p, body.t, body.aoa != null ? body.aoa : st.settings.aoa);
       const rec = D.byKey.get(keyOf(x.aoa, x.m, x.p, x.t));
@@ -305,15 +755,21 @@
       if (st.optimiser.running) return fail('The optimiser is already running.');
       if (browserBusy) return fail('The model is already running in your browser.');
       if (!STATIC.canRunModel()) return fail('The optimiser needs the model files, which this copy of the site does not have.');
+      if (LIVE() && (st.settings.re !== D.grid.re || !D.grid.aoas.includes(st.settings.aoa)))
+        return fail(`The optimiser searches the precomputed grid at Re ${fmtG(D.grid.re / 1e6)} million and α ${D.grid.aoas.join(', ')}°: set those conditions first.`);
+      if (liveBusy) return fail('Wait for the estimate or sweep under way to finish.');
       optimise(Math.max(1, +body.budget || 30), !!body.live);
       return json({ ok: true });
     }
     if (path === '/api/stop') {
       st.optimiser.stop = true;
+      if (st.sweeps) st.sweeps.stop = true;
+      if (liveBusy) liveStop = true;
       abortBrowser();
       return json({ ok: true });
     }
     if (path === '/api/dismiss') { st.last_error = null; bump(); return json({ ok: true }); }
+    if (path.startsWith('/api/sweep/')) return fail('Sweeps need the full app: every angle of attack needs its own mesh, which a browser cannot make.');
     if (path.startsWith('/api/cfd/')) return fail('CFD checks need the full app with OpenFOAM; this web version shows the checks already done.');
     if (path === '/api/quit') return json({ ok: true });
     return fail('Not available in the web version.', 404);
@@ -403,12 +859,16 @@
       if (!r.ok) throw new Error('the model weights could not be loaded');
       weightsText = await r.text();
     }
-    onProgress(0, 'Downloading this section\'s mesh and graphs (about 0.8 MB)');
-    const name = `a${rec.aoa}_m${rec.m}_p${rec.p}_t${rec.t}`;
-    const r = await realFetch(`${B.graphs}${name}.json`);
-    if (!r.ok) throw new Error(`no saved graphs for ${rec.naca}`);
-    const G = GNN.unpackGraphs(await inflate((await r.json()).data));
-    const Uin = Math.round(D.grid.re * B.nu * 1000) / 1000;
+    let gjson = rec.graphs;                         // a live design brings the graphs the Mac Pro made
+    if (!gjson) {
+      onProgress(0, 'Downloading this section\'s mesh and graphs (about 0.8 MB)');
+      const name = `a${rec.aoa}_m${rec.m}_p${rec.p}_t${rec.t}`;
+      const r = await realFetch(`${B.graphs}${name}.json`);
+      if (!r.ok) throw new Error(`no saved graphs for ${rec.naca}`);
+      gjson = await r.json();
+    }
+    const G = GNN.unpackGraphs(await inflate(gjson.data));
+    const Uin = Math.round((rec.re || D.grid.re) * B.nu * 1000) / 1000;
     const { X7, graphs } = GNN.sectionInputs(G, Uin, rec.aoa);
     live();
     const workers = workerPool();
@@ -454,7 +914,8 @@
     if (cmd === 'grad') return { ...GNN.ensembleGrad(outs, M), seconds, workers: workers.length };
     // the ensemble and its trust check (gnn.js: surrogate_backend._trust, Stratford, designer._apply_trust)
     const res = GNN.ensemble(G, graphs, outs, M, D.grid.calibration || {}, Uin, B.nu);
-    return { ...res, threshold: (D.grid.calibration || {}).threshold, seconds, workers: workers.length, nodes: G.n };
+    return { ...res, threshold: (D.grid.calibration || {}).threshold, seconds, workers: workers.length, nodes: G.n,
+             _extra: { cp_mean: res.cp_mean, cp_std_wall: res.cp_std_wall, mesh: G } };
   }
 
   // ---------------------------------------------------------------- helpers the page calls in the web version
@@ -469,7 +930,9 @@
     },
     browserBusy: () => browserBusy,
     selected: (m, p, t) => { const x = snap(m, p, t, st.settings.aoa); return D.byKey.get(keyOf(x.aoa, x.m, x.p, x.t)); },
-    gridAt: aoa => (D.grid ? D.grid.designs.filter(d => d.aoa === aoa) : []),
+    gridAt: aoa => (D.grid && (!LIVE() || st.settings.re === D.grid.re) ? D.grid.designs.filter(d => d.aoa === aoa) : []),
+    connected: () => LIVE(),
+    service: () => ({ url: SVC.url, ok: SVC.ok, error: SVC.error, paused: SVC.paused, health: SVC.health }),
     isOnTable: rec => st.designs.some(d => d._src.kind === 'grid' && d._src.key === keyOf(rec.aoa, rec.m, rec.p, rec.t)),
     info: () => D.grid,
     csv: () => {

@@ -739,6 +739,17 @@
     for (let i = 0; i < nw; i++) cpMin = Math.min(cpMin, mean(P.map(T => T[i * 4 + 2])));
     const r = { cl, cd, cd_counts: cd * 1e4, ld: cl / cd, per_model: per, spread_cl: spreads.cl, spread_cd: spreads.cd,
                 spread_fields: spreads.fields, le_risk: le[side], le_risk_side: side, cp_min: cpMin };
+    // the models' mean pressure coefficient at every node (the targets are non-dimensional: p / (0.5 U^2)), and its
+    // spread over the models at the wall: the web version's live designs draw their surface pressure and field from these
+    const pMean = new Float64Array(n), pStdWall = new Float64Array(nw);
+    for (let i = 0; i < n; i++) {
+      let m1 = 0, m2 = 0;
+      for (let k = 0; k < nm; k++) { const v = P[k][i * 4 + 2]; m1 += v; m2 += v * v; }
+      m1 /= nm; pMean[i] = m1;
+      if (i < nw) pStdWall[i] = Math.sqrt(Math.max(m2 / nm - m1 * m1, 0));
+    }
+    Object.defineProperty(r, 'cp_mean', { value: pMean, enumerable: false });       // kept off JSON and the table
+    Object.defineProperty(r, 'cp_std_wall', { value: pStdWall, enumerable: false });
     // the flags, worded as the designer words them
     const near = (v, t) => { const s2 = v.toFixed(2); return +s2 === t && v !== t ? v.toFixed(3) : s2; };
     const flags = {};
