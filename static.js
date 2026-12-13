@@ -222,14 +222,14 @@
       designs: st.designs, now: Date.now() / 1000, dataset_n: D.dataset.length,
     };
   }
-  // the grid's flagged designs that no CFD-checked example covers yet, strongest flags first
+  // the grid's flagged designs that no CFD-checked example covers yet (the page sorts them)
   function flaggedOnSite() {
     const checked = new Set(D.examples.designs.map(e => keyOf(e.aoa, e.m, e.p, e.t)));
     const all = D.grid.designs.filter(d => d.flag);
     const left = all.filter(d => !checked.has(keyOf(d.aoa, d.m, d.p, d.t)))
       .map(d => ({ ...d, where: 'site' }))
       .sort((a, b) => (b.flags || []).length - (a.flags || []).length || (b.disagreement || 0) - (a.disagreement || 0));
-    return { count: left.length, site: left.length, site_total: all.length, items: left.slice(0, 15) };
+    return { count: left.length, site: left.length, site_total: all.length, items: left };
   }
   const designById = id => st.designs.find(d => d.id === id);
 

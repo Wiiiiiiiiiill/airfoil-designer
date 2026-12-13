@@ -155,11 +155,21 @@
   footer { position: fixed; bottom: 0; left: 0; right: 0; background: var(--card); border-top: 1px solid var(--line);
            padding: 8px 20px; display: flex; gap: 12px; align-items: center; font-size: 13px; color: var(--muted); }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
+  #statusText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cfdfoot { margin-left: auto; display: flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap; flex: none; }
+  .cfdfoot[hidden] { display: none; }
+  .cfdfoot b { color: var(--ink); font-weight: 600; }
+  .cfdfoot .bar { width: 110px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; flex: none; }
+  .cfdfoot .bar i { display: block; height: 100%; background: var(--accent); }
   .dot.busy { background: var(--accent); animation: pulse 1s infinite; }
   @keyframes pulse { 50% { opacity: .3; } }
   .staticnote summary { cursor: pointer; }
   .staticnote details[open] summary { margin-bottom: 4px; }
   .staticnote p { margin: 6px 0 0; }
+  .flaglist { overflow: auto; max-height: 340px; margin-top: 6px; }
+  .flaglist table.mini th { position: sticky; top: 0; background: var(--card); z-index: 1; cursor: pointer; white-space: nowrap; }
+  .flaglist table.mini th.nosort { cursor: default; }
+  .flaglist tr.picked td { background: rgba(37, 99, 235, 0.08); }
 
   @media (max-height: 520px) and (min-width: 601px) {
     header { position: static; padding: 8px 16px; gap: 8px 14px; }
@@ -197,7 +207,9 @@
     .dspanel .near input { width: 56px; }
     .staticnote { font-size: 13px; }
     .tablehead { flex-wrap: wrap; }
-    footer { padding: 8px 12px; }
+    footer { padding: 8px 12px; flex-wrap: wrap; row-gap: 4px; }
+    .cfdfoot { margin-left: 0; white-space: normal; }
+    .cfdfoot .bar { width: 60px; }
   }
 </style>
 </head>
@@ -348,13 +360,16 @@
       <h3>Flagged, not checked yet</h3>
       <div class="sub" id="flagSummary"></div>
       <div class="row" id="flagQueueRow" style="margin-top:6px">
-        <button class="primary" id="flagQueue">Queue the next</button>
+        <button class="primary" id="flagPick" disabled>Queue selected</button>
+        <button id="flagClear" hidden>Clear selection</button>
+        <span class="sub">or</span>
+        <button id="flagQueue">Queue the first</button>
         <input id="flagN" type="number" min="1" max="100" step="1" value="5" style="width:64px">
-        <span class="sub">for CFD, strongest flags first</span>
+        <span class="sub">in the list's order</span>
         <button id="flagStop" hidden>Stop</button>
         <span class="sub" id="flagMsg"></span>
       </div>
-      <div id="flagList" style="overflow-x:auto;margin-top:6px"></div>
+      <div id="flagList" class="flaglist"></div>
       <h3>Queue</h3>
       <div id="cfdQueueList"></div>
       <h3>Checked designs</h3>
@@ -383,10 +398,11 @@
   </section>
 </main>
 
-<footer><span class="dot" id="dot"></span><span id="statusText">Starting</span></footer>
+<footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
+  <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=8518b079af"></script>
-<script src="static.js?v=8518b079af"></script>
+<script src="gnn.js?v=c0cbb81b9a"></script>
+<script src="static.js?v=c0cbb81b9a"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -402,6 +418,11 @@ async function api(path, body) {
 // Plots are drawn at the width of their column (360 to 760 units), so their text stays readable anywhere;
 // a narrow column on a tall screen (a phone held upright) gets taller plots
 const TOUCH = () => window.matchMedia('(hover: none)').matches;
+// rewrite an element only when its content changes: the page then never rebuilds what is on screen for nothing
+function setHTML(el, html) {
+  if (el && el.__html !== html) { el.innerHTML = html; el.__html = html; }
+  return el;
+}
 function canvasW(svg) { return Math.round(Math.min(1600, Math.max(340, svg.parentElement.clientWidth || 760))); }
 const upright = () => window.innerHeight > window.innerWidth;
 // a plot's height: its natural shape, but no taller than fits on the screen with the pane's controls
@@ -511,10 +532,10 @@ function renderResult() {
   const box = $('#resultBox');
   const openDetails = box.querySelector('details')?.open;
   const d = S && S.designs.find(x => x.id === selectedId);
-  if (!d) { box.innerHTML = ''; return; }
-  if (d.error) { box.innerHTML = `<div class="trust flag">${d.naca}: ${escapeHtml(d.error)}</div>`; return; }
+  if (!d) { setHTML(box, ''); return; }
+  if (d.error) { setHTML(box, `<div class="trust flag">${d.naca}: ${escapeHtml(d.error)}</div>`); return; }
   const trust = checkList(d) + (d.flag ? `<div class="trust flag">Check it in CFD before relying on it.</div>` : '');
-  box.innerHTML = `
+  setHTML(box, `
     <div class="sub" style="margin-top:12px">Design #${d.id}, ${d.naca} at Re ${(d.re / 1e6).toFixed(2)} million, α ${d.aoa}°</div>
     <div class="result">
       <div class="metric"><div class="v">${d.cl.toFixed(3)}</div><div class="k">Cl</div></div>
@@ -525,7 +546,7 @@ function renderResult() {
       <button id="showCp">Show its surface pressure</button></div>
     ${cfdBox(d)}
     <details class="sub" style="margin-top:6px"><summary>Run it yourself instead</summary>
-      <code class="cmd">${cfdCommand(d)}</code>Finished cases in ~/AirfRANS-OpenFOAM/cases are picked up automatically.</details>`;
+      <code class="cmd">${cfdCommand(d)}</code>Finished cases in ~/AirfRANS-OpenFOAM/cases are picked up automatically.</details>`);
   $('#showField').onclick = () => setTab('field');
   $('#showCp').onclick = () => setTab('cp');
   if (openDetails) box.querySelector('details').open = true;
@@ -799,7 +820,7 @@ function renderTable() {
       `<td class="${a || ''} ${k === 'naca' ? 'name' : ''}">${fmt(d, k)}</td>`).join('') + '</tr>';
     if (d.error) html += `<tr data-id="${d.id}"><td></td><td class="err" colspan="${COLS.length - 1}">${escapeHtml(d.error)}</td></tr>`;
   }
-  $('#table').innerHTML = html + '</tbody>';
+  setHTML($('#table'), html + '</tbody>');
   $('#table').querySelectorAll('th').forEach(th => th.onclick = () => {
     const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : (k === 'naca' || k === 'source' ? 1 : -1); sortKey = k; renderTable();
   });
@@ -824,6 +845,7 @@ function setTab(name) {
   if (S) renderPane();
 }
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+$('#cfdFoot').onclick = () => setTab('cfd');
 function renderPane() {
   if (tab === 'ld') renderPlot();
   else if (tab === 'field') renderField();
@@ -1420,6 +1442,36 @@ const cfdOf = d => d.cfd || {};
 const signed = (v, n) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(n);
 const pctOf = (a, b) => Math.abs(b) < 1e-9 ? '–' : signed(100 * (a - b) / Math.abs(b), 1) + '%';   // relative to the CFD
 const fmtMin = m => m < 1 ? 'under a minute' : `${Math.round(m)} min`;
+const fmtDur = m => m < 60 ? fmtMin(m) : `${Math.floor(m / 60)} h ${String(Math.round(m % 60)).padStart(2, '0')} min`;
+// the status bar's CFD indicator: the run under way, how far it is, what is queued and when it should all be done
+const endIterOf = d => (Math.abs(d.aoa) > 10 ? 40000 : 20000);
+function renderCfdFoot() {
+  const el = $('#cfdFoot');
+  const act = S.cfd.kind === 'static' ? [] : S.designs.filter(d => ['queued', 'running', 'converting'].includes(cfdOf(d).state));
+  if (!act.length) { el.hidden = true; return; }
+  const run = act.find(d => cfdOf(d).state !== 'queued'), queued = act.filter(d => cfdOf(d).state === 'queued');
+  let html = '<b>CFD</b>', left = null, per = null;
+  if (run) {
+    const c = cfdOf(run), p = cfdProgress(c), el_ = (S.now - (c.started || S.now)) / 60;
+    html = `<b>CFD ${escapeHtml(run.naca)}</b><span class="bar"><i style="width:${(100 * p.frac).toFixed(1)}%"></i></span>` +
+      (c.state === 'converting' ? 'converting' : c.iteration && c.end_iter
+        ? `${Math.round(100 * p.frac)}%, iteration ${c.iteration.toLocaleString('en')} of ${c.end_iter.toLocaleString('en')}` : escapeHtml(c.stage || 'starting'));
+    if (c.state === 'converting') left = 1;
+    else if (p.frac > 0.02 && c.stage === 'solving') { per = el_ / p.frac / (c.end_iter || endIterOf(run)); left = el_ / p.frac - el_; }
+  }
+  if (per == null) {                       // minutes per iteration from the last finished run, if any
+    const last = S.designs.filter(d => cfdOf(d).state === 'done' && cfdOf(d).ended && cfdOf(d).started && cfdOf(d).iterations)
+      .sort((a, b) => cfdOf(b).ended - cfdOf(a).ended)[0];
+    if (last) per = (cfdOf(last).ended - cfdOf(last).started) / 60 / cfdOf(last).iterations;
+  }
+  if (queued.length) html += ` · ${queued.length} queued`;
+  if (per != null && (left != null || !run)) {
+    const total = (left || 0) + queued.reduce((t, d) => t + per * endIterOf(d), 0);
+    if (total > 0) html += ` · all done in about ${fmtDur(total)}`;
+  }
+  setHTML(el, html);
+  el.hidden = false;
+}
 function sepText(s) {      // scan_separation.py's labels, in words
   if (!s || s === 'attached') return s || '?';
   const where = { LE: 'from the leading edge', mid: 'from mid-chord', TE: 'near the trailing edge' };
@@ -1510,37 +1562,91 @@ function wireCfdBox(d) {
 
 // Every flagged design with no CFD check yet, on the web version's grid or in your table: the to-do list
 // for CFD. Queuing scores a grid design here first (the grid has its own table), then adds it to the queue.
+// the flagged list: sorted by a column (highest predicted L/D first to start with), ticked rows queued on demand
+let flagSort = { k: 'ld', dir: -1 }, flagSig = '';
+const flagSel = new Set();
+function flagRows() {
+  const k = flagSort.k, rows = [...((S.flagged && S.flagged.items) || [])];
+  const val = d => k === 'flags' ? (d.flags || []).length * 1000 + (d.disagreement || 0)
+    : k === 'cond' ? d.re * 1000 + d.aoa : d[k];
+  return rows.sort((a, b) => {
+    const va = val(a), vb = val(b);
+    if (va == null || vb == null) return va == null ? (vb == null ? 0 : 1) : -1;
+    return (va < vb ? -1 : va > vb ? 1 : 0) * flagSort.dir;
+  });
+}
 function renderFlagged() {
   const F = S.flagged, q = S.flagq || {}, isStatic = S.cfd.kind === 'static';
   $('#flagQueueRow').style.display = isStatic || !F ? 'none' : '';
-  if (!F) { $('#flagSummary').textContent = ''; $('#flagList').innerHTML = ''; return; }
+  if (!F) { $('#flagSummary').textContent = ''; $('#flagList').innerHTML = ''; flagSig = ''; return; }
   const sc = F.site_conditions, at = sc ? ` at Re ${+(sc.re / 1e6).toFixed(2)} million, α ${sc.aoas.join(', ')}°` : '';
   const site = F.site_total ? `${F.site} of them on the web version's grid${at} (${F.site_total} flagged there in all)` : '';
   $('#flagSummary').innerHTML = isStatic
     ? `Of the ${F.site_total} designs on this site that the trust check flags, ${F.site_total - F.count} ${F.site_total - F.count === 1 ? 'has' : 'have'}
-       been checked in CFD so far. ${F.count ? 'Still to check, strongest flags first:' : ''}`
+       been checked in CFD so far. ${F.count ? 'Still to check (click a column to sort):' : ''}`
     : !F.count ? 'Every flagged design has a CFD check, done or queued.'
-    : `${F.count} flagged design${F.count === 1 ? ' has' : 's have'} no CFD check yet${site ? ': ' + site : ''}. Queuing one that is not in
-       your table scores it here first (about 20 s), then adds it to the queue below. Export the site again once the checks
-       have finished to publish them.`;
-  $('#flagQueue').disabled = !!q.running || !F.count || !S.backend.ready;
-  $('#flagMsg').textContent = q.message || '';
+    : `${F.count} flagged design${F.count === 1 ? ' has' : 's have'} no CFD check yet${site ? ': ' + site : ''}. Tick the ones to check, or
+       queue the first few in the list's order; click a column to sort it. Highest L/D first are the ones that could beat your best
+       design. One that is not in your table is scored here first (30 to 60 s), then added to the queue below. Export the site again
+       once the checks have finished to publish them.`;
+  const items = F.items;
+  for (const k of [...flagSel]) if (!items.some(d => d.key === k)) flagSel.delete(k);     // queued or gone meanwhile
+  const old = !isStatic && !F.pick;             // a designer started before this page: it would ignore the selection
+  const busy = !!q.running || !S.backend.ready || old;
+  flagButtons(busy);
+  $('#flagMsg').textContent = old ? 'Restart the designer to queue designs from this list.' : (q.message || '');
   $('#flagStop').hidden = !q.running;
-  $('#flagList').innerHTML = !F.items.length ? '' :
-    `<table class="mini wide"><tr><th class="l">Design</th><th class="l">Conditions</th><th>Cl</th><th>Cd</th><th>L/D</th>
-      <th class="l">Flags</th><th class="l">Where</th></tr>` +
-    F.items.map(d => `<tr><td class="l">${escapeHtml(d.naca)}</td><td class="l">${(d.re / 1e6).toFixed(2)} M, ${d.aoa}°</td>
+  const rows = flagRows();
+  const sig = flagSigOf(isStatic, busy, rows);
+  if (sig === flagSig) return;                  // unchanged: keep the box, its scroll position and focus
+  flagSig = sig;
+  const box = $('#flagList'), top = box.scrollTop;
+  const th = (k, t, cls) => `<th class="${cls || ''}" data-fk="${k}">${t}${flagSort.k === k ? (flagSort.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
+  const ticks = !isStatic && !old;
+  box.innerHTML = !rows.length ? '' :
+    `<table class="mini wide"><thead><tr>${ticks ? '<th class="nosort"></th>' : ''}${th('naca', 'Design', 'l')}${th('cond', 'Conditions', 'l')}
+      ${th('cl', 'Cl')}${th('cd_counts', 'Cd')}${th('ld', 'L/D')}${th('flags', 'Flags', 'l')}${th('where', 'Where', 'l')}</tr></thead><tbody>` +
+    rows.map(d => `<tr class="${flagSel.has(d.key) ? 'picked' : ''}">${!ticks ? ''
+        : `<td><input type="checkbox" data-key="${escapeHtml(d.key)}"${flagSel.has(d.key) ? ' checked' : ''}${busy ? ' disabled' : ''}></td>`}
+      <td class="l">${escapeHtml(d.naca)}</td><td class="l">${(d.re / 1e6).toFixed(2)} M, ${d.aoa}°</td>
       <td>${d.cl.toFixed(3)}</td><td>${d.cd_counts.toFixed(1)}</td><td>${d.ld == null ? '–' : d.ld.toFixed(1)}</td>
       <td class="l">${(d.flags || []).map(k => `<span class="badge ${CHECKS[k].cls}" title="${escapeHtml((d.flag_reasons || {})[k] || '')}">${CHECKS[k].badge}</span>`).join('')}
         ${d.disagreement ? `<span class="sub">×${d.disagreement.toFixed(1)}</span>` : ''}</td>
-      <td class="l">${d.where === 'site' ? 'site' : 'your table'}</td></tr>`).join('') + '</table>' +
-    (F.count > F.items.length ? `<div class="sub" style="margin-top:4px">and ${F.count - F.items.length} more.</div>` : '');
+      <td class="l">${d.where === 'site' ? 'site' : 'your table'}</td></tr>`).join('') + '</tbody></table>' +
+    (F.count > rows.length ? `<div class="sub" style="margin-top:4px">and ${F.count - rows.length} more.</div>` : '');
+  box.scrollTop = top;
+  box.querySelectorAll('th[data-fk]').forEach(h => h.onclick = () => {
+    const k = h.dataset.fk;
+    flagSort = { k, dir: flagSort.k === k ? -flagSort.dir : (k === 'naca' || k === 'cond' || k === 'where' ? 1 : -1) };
+    renderFlagged();
+  });
+  box.querySelectorAll('input[data-key]').forEach(cb => cb.onchange = () => {     // a tick changes its row and the buttons only
+    if (cb.checked) flagSel.add(cb.dataset.key); else flagSel.delete(cb.dataset.key);
+    cb.closest('tr').classList.toggle('picked', cb.checked);
+    flagButtons(busy);
+    flagSig = flagSigOf(isStatic, busy, rows);
+  });
 }
+function flagButtons(busy) {
+  $('#flagQueue').disabled = busy || !(S.flagged && S.flagged.count);
+  $('#flagPick').disabled = busy || !flagSel.size;
+  $('#flagPick').textContent = flagSel.size ? `Queue selected (${flagSel.size})` : 'Queue selected';
+  $('#flagClear').hidden = !flagSel.size;
+}
+const flagSigOf = (isStatic, busy, rows) =>
+  JSON.stringify([isStatic, busy, !!(S.flagged && S.flagged.pick), flagSort, [...flagSel].sort(), rows.map(d => [d.key, d.ld, d.flags, d.where])]);
 $('#flagStop').onclick = () => api('/api/stop', {}).catch(e => say(e.message));
 $('#flagQueue').onclick = () => {
   const n = Math.max(1, Math.min(100, Math.round(+$('#flagN').value || 5)));
-  api('/api/cfd/queue_flagged', { n }).catch(e => say(e.message));
+  const keys = flagRows().slice(0, n).map(d => d.key);
+  if (keys.length) api('/api/cfd/queue_flagged', { keys }).catch(e => say(e.message));
 };
+$('#flagPick').onclick = () => {
+  const keys = flagRows().filter(d => flagSel.has(d.key)).map(d => d.key);     // in the list's order
+  if (!keys.length) return;
+  api('/api/cfd/queue_flagged', { keys }).then(() => { flagSel.clear(); renderFlagged(); }).catch(e => say(e.message));
+};
+$('#flagClear').onclick = () => { flagSel.clear(); renderFlagged(); };
 
 function renderCfd() {
   const done = S.designs.filter(d => cfdOf(d).state === 'done' && !d.error);
@@ -1550,13 +1656,13 @@ function renderCfd() {
   if (document.activeElement !== $('#limCd') && document.activeElement !== $('#limCl')) {
     $('#limCd').value = lim.cd_counts; $('#limCl').value = lim.cl;
   }
-  $('#cfdSummary').innerHTML = !done.length
+  setHTML($('#cfdSummary'), !done.length
     ? `No design checked in CFD yet. Select one and press <b>Check it in CFD</b> under its result: the app runs the
        full OpenFOAM case, brings the answer back and says whether the trust check was right.`
     : `${done.length} design${done.length === 1 ? '' : 's'} checked in CFD. Of the ${fl.length} flagged, <b>${n('warranted')}</b>
        ${n('warranted') === 1 ? 'was' : 'were'} rightly flagged and <b>${n('false alarm')}</b> ${n('false alarm') === 1 ? 'was a false alarm' : 'were false alarms'}.
        Of the ${nf.length} trusted, <b>${n('confirmed')}</b> ${n('confirmed') === 1 ? 'was' : 'were'} confirmed and
-       <b>${n('missed')}</b> ${n('missed') === 1 ? 'was' : 'were'} missed.`;
+       <b>${n('missed')}</b> ${n('missed') === 1 ? 'was' : 'were'} missed.`);
   // two-by-two, then per check
   const cell = (v, cls) => `<td class="big"><span class="badge ${VERDICT[v].cls}">${VERDICT[v].text}</span><br><b>${n(v)}</b></td>`;
   let html = `<table class="mini grid2"><tr><th></th><th>Surrogate wrong, or CFD separates at the leading edge</th><th>Surrogate right</th></tr>
@@ -1572,12 +1678,12 @@ function renderCfd() {
     <div class="sub" style="margin-top:6px">"Models disagree" and "out of range" are warranted when the surrogate was wrong;
     "LE separation" when the CFD's wall shear stress runs backwards over more than 5% of the chord, starting before 30% chord.
     Missed: the check did not fire, but the surrogate was wrong (models disagree) or the CFD separates there (LE separation).</div>`;
-  $('#cfdTables').innerHTML = html;
+  setHTML($('#cfdTables'), html);
   renderFlagged();
   // queue
   const active = S.designs.filter(d => ['queued', 'running', 'converting', 'failed'].includes(cfdOf(d).state))
     .sort((a, b) => (cfdOf(a).queued_at || 0) - (cfdOf(b).queued_at || 0));
-  $('#cfdQueueList').innerHTML = !active.length ? '<div class="sub">Nothing queued.</div>' :
+  setHTML($('#cfdQueueList'), !active.length ? '<div class="sub">Nothing queued.</div>' :
     `<table class="mini wide"><tr><th class="l">Design</th><th class="l">Conditions</th><th class="l">Trust</th><th class="l">State</th><th></th></tr>` +
     active.map(d => {
       const c = cfdOf(d), p = ['running', 'converting'].includes(c.state) ? cfdProgress(c) : null;
@@ -1586,7 +1692,7 @@ function renderCfd() {
         <td class="l">${p ? `<div class="progress slim"><div style="width:${(100 * p.frac).toFixed(1)}%"></div></div>${escapeHtml(p.text)}`
           : c.state === 'failed' ? `<span class="err">${escapeHtml(c.message || 'failed')}</span>` : `queued, ${queuedAhead(d)} ahead`}</td>
         <td>${['queued', 'running'].includes(c.state) ? `<button data-cancel="${d.id}">Cancel</button>` : ''}</td></tr>`;
-    }).join('') + '</table>';
+    }).join('') + '</table>');
   $('#cfdQueueList').querySelectorAll('[data-cancel]').forEach(b => b.onclick = ev => {
     ev.stopPropagation();
     const d = S.designs.find(x => x.id === +b.dataset.cancel);
@@ -1595,7 +1701,7 @@ function renderCfd() {
   });
   // checked designs
   const rows = [...done].sort((a, b) => cfdSort(a) - cfdSort(b) || b.id - a.id);
-  $('#cfdDone').innerHTML = !rows.length ? '' :
+  setHTML($('#cfdDone'), !rows.length ? '' :
     `<table class="mini wide"><tr><th class="l">Design</th><th class="l">Conditions</th><th class="l">Trust</th><th>Cl sur.</th><th>Cl CFD</th>
       <th>Cd sur.</th><th>Cd CFD</th><th>ΔCd</th><th class="l">CFD flow</th><th class="l">Verdict</th></tr>` +
     rows.map(d => {
@@ -1605,20 +1711,20 @@ function renderCfd() {
         <td>${d.cl.toFixed(3)}</td><td>${c.ref_cl.toFixed(3)}</td><td>${d.cd_counts.toFixed(1)}</td><td>${(1e4 * c.ref_cd).toFixed(1)}</td>
         <td>${(d.cd_counts - 1e4 * c.ref_cd).toFixed(1).replace('-', '−')}</td>
         <td class="l">${escapeHtml(c.separation || '')}${c.status === 'not converged' ? ', unsteady' : ''}</td><td class="l">${cfdBadge(d)}</td></tr>`;
-    }).join('') + '</table>';
+    }).join('') + '</table>');
   document.querySelectorAll('#cfdDone tr[data-id], #cfdQueueList tr[data-id]').forEach(tr => tr.onclick = () => select(+tr.dataset.id));
   // training
   const tc = S.cfd.train_counts;
-  $('#cfdTrain').innerHTML = S.cfd.kind === 'static'
+  setHTML($('#cfdTrain'), S.cfd.kind === 'static'
     ? 'In the full app, each design checked in CFD is converted and listed for retraining the model.'
     : S.cfd.kind === 'mock'
     ? 'Mock mode: nothing is converted or added to training.'
     : `Checked cases are converted into <code>airfrans_data/Dataset</code> and listed in <code>${escapeHtml(S.cfd.train_list)}</code>` +
       (tc ? ` (${tc[0]} settled case${tc[0] === 1 ? '' : 's'}${tc[1] ? `, ${tc[1]} unsettled one${tc[1] === 1 ? '' : 's'} commented out` : ''})` : '') +
-      ', for <code>airfrans_gnn.py --extra-train</code>.';
-  $('#retrainBox').innerHTML = S.cfd.retrain ? `<pre class="cmd">${escapeHtml(S.cfd.retrain)}</pre>
+      ', for <code>airfrans_gnn.py --extra-train</code>.');
+  setHTML($('#retrainBox'), S.cfd.retrain ? `<pre class="cmd">${escapeHtml(S.cfd.retrain)}</pre>
     <div class="sub">Trains a new 5-model ensemble with these cases added (as long as your earlier ensembles took), calibrates its
-    trust check on the validation cases, then opens the designer on it. Your current ensemble is not changed.</div>` : '';
+    trust check on the validation cases, then opens the designer on it. Your current ensemble is not changed.</div>` : '');
   $('#cfdWhere').textContent = S.cfd.kind === 'static' ? 'Web version: these are the CFD checks done with the full app (OpenFOAM, about 80 minutes each).'
     : S.cfd.kind === 'mock' ? 'Mock mode: the "CFD" is made up from the mock model, to try the loop.'
     : `The app runs CFD in ${S.cfd.workdir}. Finished cases in ${S.cfd.user_cases} that match a design are imported too (that folder is only read).`;
@@ -1646,6 +1752,7 @@ function renderStatus() {
   const busy = st.evaluating || o.running || S.sensitivity.running;
   $('#dot').className = 'dot' + (busy || st.busy ? ' busy' : '');
   $('#statusText').textContent = st.text + (busy ? ` (${Math.round(st.elapsed)} s)` : '');
+  renderCfdFoot();
   $('#evaluate').disabled = !b.ready || busy;
   const brBusy = window.STATIC && STATIC.browserBusy && STATIC.browserBusy();
   $('#optimise').disabled = !b.ready || busy || brBusy || (b.kind === 'static' && !STATIC.canRunModel());
@@ -1656,17 +1763,28 @@ function renderStatus() {
   $('#evalHint').textContent = !b.ready ? '' : st.evaluating && !o.running && !S.sensitivity.running ? 'Running…' : '';
   const inBrowser = o.running && b.kind === 'static' && o.phase;
   $('#bar').style.width = inBrowser ? `${(100 * (o.frac || 0)).toFixed(1)}%` : o.budget ? `${Math.min(100, 100 * o.evals / o.budget)}%` : '0';
-  $('#optMsg').innerHTML = !o.message ? '' : (inBrowser
+  setHTML($('#optMsg'), !o.message ? '' : (inBrowser
     ? `<b>In your browser: ${escapeHtml(o.phase)}, ${Math.round(100 * (o.frac || 0))}%</b> (${Math.round(Date.now() / 1000 - o.started / 1000)} s so far, ${o.evals} design${o.evals === 1 ? '' : 's'}).<br>`
-    : o.running ? `${o.evals} of ${o.budget} new designs. ` : '') + escapeHtml(o.message);
+    : o.running ? `${o.evals} of ${o.budget} new designs. ` : '') + escapeHtml(o.message));
   const times = S.designs.filter(d => !d.error && d.seconds && (b.kind !== 'static' || d.computed === 'browser')).slice(-8).map(d => d.seconds);
   const avg = times.length ? times.reduce((a, b) => a + b) / times.length : null;
   $('#eta').textContent = !avg ? '' : b.kind === 'static' ? `in your browser, about ${avg.toFixed(0)} s per design here`
     : `≈ ${Math.max(1, Math.round(avg * (+$('#budget').value) / 60))} min at ${avg.toFixed(0)} s per design`;
   if (!condTouched) { $('#re').value = (S.settings.re / 1e6).toFixed(2); $('#aoa').value = S.settings.aoa; }
 }
+// Keep where the page and its scrolling lists are: a refresh while a CFD run progresses must not move them
+let lastUserScroll = 0;
+for (const ev of ['wheel', 'touchmove', 'keydown', 'mousedown']) addEventListener(ev, () => { lastUserScroll = Date.now(); }, { passive: true });
 function renderAll() {
+  const y = window.scrollY, boxes = [...document.querySelectorAll('.scroll, .flaglist')].map(e => [e, e.scrollTop]);
   renderStatus(); renderPreview(); renderPane(); renderTable(); renderResult();
+  const restore = () => {
+    if (Date.now() - lastUserScroll < 400) return;          // the reader is scrolling: leave it to them
+    if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
+    for (const [e, t] of boxes) if (e.isConnected && Math.abs(e.scrollTop - t) > 1) e.scrollTop = t;
+  };
+  restore();
+  requestAnimationFrame(restore);                          // and once the browser has laid the page out
 }
 
 $('#evaluate').onclick = async () => {
