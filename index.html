@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
+<link rel="apple-touch-icon" href="icon-180.png">
 <style>
   :root {
     --bg: #f5f5f2; --card: #ffffff; --ink: #1c1c1a; --muted: #6b6a65; --faint: #a8a69f;
@@ -17,7 +19,8 @@
          font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
   header { display: flex; align-items: center; gap: 18px; padding: 12px 20px; background: var(--card);
            border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
-  header h1 { font-size: 17px; margin: 0 8px 0 0; font-weight: 650; }
+  header h1 { font-size: 17px; margin: 0 8px 0 0; font-weight: 650; display: flex; align-items: center; gap: 9px; }
+  header h1 .logo { height: 24px; width: auto; flex: none; }
   .cond { display: flex; align-items: center; gap: 8px; color: var(--muted); }
   .cond input { width: 64px; }
   .chip { padding: 3px 10px; border-radius: 999px; background: var(--bg); color: var(--muted); font-size: 12.5px;
@@ -148,6 +151,31 @@
   table.grid2 td.big { text-align: center; padding: 8px 14px; font-size: 15px; }
   table.grid2 th { text-align: center; max-width: 220px; white-space: normal; }
   .progress.slim { height: 4px; margin: 2px 0 3px; }
+  #cfdQueueList, #cfdTables { overflow-x: auto; }
+  #cfdQueueList td.state { white-space: normal; min-width: 150px; }
+  .cfdbox .sub { overflow-wrap: anywhere; }
+  /* the optimiser's start design, and its path */
+  .startbox { margin-top: 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fcfcfa; font-size: 13px; }
+  .startbox.flag { border-color: #e9bcb9; background: #fdf5f4; }
+  .startbox .badge { font-size: 11.5px; margin-left: 2px; }
+  .startbox .warn { color: var(--flag); margin-top: 5px; }
+  .startbox .sub { margin-top: 4px; }
+  .startbox button { margin-top: 7px; font-size: 12.5px; padding: 4px 9px; }
+  .stepno { display: inline-block; min-width: 18px; height: 18px; line-height: 15px; padding: 0 3px; border: 1.4px solid var(--accent);
+            border-radius: 9px; background: #fff; color: #1d55b0; font-size: 11px; font-weight: 700; text-align: center; box-sizing: border-box; }
+  .stepno.esc { border-style: dashed; }
+  .pathlist table.mini td:first-child, .pathlist table.mini th:first-child { text-align: center; }
+  .pathlist table.mini td:last-child, .pathlist table.mini th:last-child { text-align: center; }
+  .pathlist td.nm { white-space: normal; }
+  .trustmark { font-weight: 700; } .trustmark.ok { color: var(--ok); } .trustmark.bad { color: var(--flag); }
+  /* zooming the lift/drag plot */
+  .zoomctl { margin-left: auto; display: flex; gap: 4px; align-items: center; }
+  .zoomctl button { padding: 2px 0; width: 30px; font-size: 14px; line-height: 1.2; }
+  .zoomctl button#zFit { width: auto; padding: 2px 9px; font-size: 12.5px; }
+  .zoomctl button.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .zoomrect { position: absolute; display: none; border: 1px dashed var(--accent); background: rgba(42,111,219,.08); pointer-events: none; }
+  #plot.zooming { cursor: crosshair; }
+  #plot.panning { cursor: grabbing; }
   pre.cmd { background: var(--bg); padding: 8px 10px; border-radius: 7px; font-size: 11.5px; white-space: pre-wrap; word-break: break-all; }
   .limits input { width: 70px; }
   .tip { position: absolute; pointer-events: none; background: rgba(28,28,26,.92); color: #fff; padding: 6px 9px;
@@ -156,9 +184,10 @@
            padding: 8px 20px; display: flex; gap: 12px; align-items: center; font-size: 13px; color: var(--muted); }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
   #statusText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cfdfoot { margin-left: auto; display: flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap; flex: none; }
+  .cfdfoot { margin-left: auto; display: flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
+  .cfdfoot .ft { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .cfdfoot[hidden] { display: none; }
-  .cfdfoot b { color: var(--ink); font-weight: 600; }
+  .cfdfoot b { color: var(--ink); font-weight: 600; white-space: nowrap; flex: none; }
   .cfdfoot .bar { width: 110px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; flex: none; }
   .cfdfoot .bar i { display: block; height: 100%; background: var(--accent); }
   .dot.busy { background: var(--accent); animation: pulse 1s infinite; }
@@ -224,14 +253,15 @@
     .staticnote { font-size: 13px; }
     .tablehead { flex-wrap: wrap; }
     footer { padding: 8px 12px; flex-wrap: wrap; row-gap: 4px; }
-    .cfdfoot { margin-left: 0; white-space: normal; }
+    .cfdfoot { margin-left: 0; white-space: normal; flex: 1 1 100%; }
+    .cfdfoot .ft { white-space: normal; }
     .cfdfoot .bar { width: 60px; }
   }
 </style>
 </head>
 <body>
 <header>
-  <h1>Airfoil designer</h1>
+  <h1><svg class="logo" viewBox="1 18 62 32" aria-hidden="true"><path d="M3 24.5C9 24.5 13 21 21.5 21S44 23.5 61 30.5" fill="none" stroke="#1c1c1a" stroke-width="2.8" stroke-linecap="round"/><path d="M3 40.5C14 40.5 25 42.5 37 43.2S52 44 61 47" fill="none" stroke="#1c1c1a" stroke-width="2.8" stroke-linecap="round"/><path d="M9.03 30.86L9.04 30.58L9.11 30.31L9.25 30.04L9.45 29.78L9.71 29.52L10.03 29.26L10.41 29.01L10.86 28.77L11.36 28.54L11.92 28.33L12.54 28.12L13.21 27.93L13.94 27.76L14.72 27.61L15.54 27.48L16.41 27.38L17.33 27.29L18.28 27.24L19.27 27.21L20.30 27.21L21.35 27.24L22.43 27.30L23.54 27.39L24.66 27.51L25.80 27.66L26.95 27.84L28.09 28.05L29.23 28.27L30.38 28.51L31.52 28.76L32.66 29.04L33.80 29.32L34.93 29.62L36.04 29.93L37.14 30.25L38.22 30.57L39.28 30.90L40.31 31.23L41.32 31.57L42.29 31.91L43.24 32.24L44.15 32.57L45.03 32.90L45.86 33.22L46.66 33.53L47.41 33.83L48.12 34.12L48.78 34.40L49.40 34.66L49.97 34.90L50.48 35.13L50.95 35.33L51.36 35.52L51.72 35.68L52.02 35.82L52.27 35.94L52.47 36.03L52.61 36.09L52.69 36.13L52.72 36.15L52.65 36.29L52.56 36.28L52.41 36.27L52.19 36.25L51.92 36.23L51.58 36.21L51.19 36.18L50.74 36.15L50.24 36.12L49.68 36.08L49.07 36.03L48.41 35.99L47.70 35.94L46.94 35.89L46.14 35.83L45.30 35.78L44.41 35.72L43.50 35.66L42.54 35.60L41.56 35.54L40.55 35.48L39.51 35.42L38.45 35.36L37.36 35.29L36.27 35.23L35.15 35.17L34.03 35.11L32.90 35.04L31.77 34.98L30.63 34.91L29.49 34.84L28.36 34.77L27.24 34.70L26.13 34.62L25.06 34.55L24.00 34.47L22.96 34.40L21.94 34.33L20.94 34.25L19.97 34.18L19.02 34.09L18.11 34.01L17.23 33.92L16.38 33.82L15.57 33.71L14.79 33.59L14.06 33.47L13.37 33.33L12.72 33.19L12.12 33.03L11.57 32.86L11.07 32.69L10.62 32.50L10.22 32.30L9.88 32.08L9.59 31.86L9.36 31.62L9.19 31.38L9.08 31.12Z" fill="#2a6fdb"/></svg>Airfoil designer</h1>
   <div class="cond">
     Re <input id="re" type="number" step="0.1" min="2" max="6"> million,
     α <input id="aoa" type="number" step="0.5" min="-5" max="15">°
@@ -282,8 +312,9 @@
         <div class="sub" id="optIntro">Steepest ascent with the surrogate's own gradient. At each step the 5 models are
           differentiated, as an adjoint solver would be, to get how L/D changes with camber, camber position and thickness
           (the mesh morphed with the wall); the optimiser steps that way and halves the step when the new design is not
-          better, or the trust check flags it. It starts from the best trusted design at these conditions (or NACA 2412),
-          inside AirfRANS's training ranges.</div>
+          better, or the trust check flags it. It starts from the section in the Designer tab, and keeps only designs that
+          pass every check.</div>
+        <div id="optStart" class="startbox"></div>
         <div class="row" style="margin-top:10px">
           Budget <input id="budget" type="number" min="5" max="200" step="5" value="30" style="width:64px"> new designs
           <span class="sub" id="eta"></span>
@@ -295,6 +326,7 @@
         </div>
         <div class="progress"><div id="bar"></div></div>
         <div class="sub" id="optMsg"></div>
+        <div id="optPath" class="pathlist flaglist optlist"></div>
         <h3>Best designs at these conditions</h3>
         <div class="sub" id="optListNote"></div>
         <div id="optList" class="flaglist optlist"></div>
@@ -368,11 +400,16 @@
               lower surface. Test cases are never shown.</span>
           </div>
         </details>
+        <div class="zoomctl" title="Drag a box on the plot to zoom into it; ⌘ or Ctrl + scroll, or pinch, to zoom around the pointer; shift + drag to move; double-click to fit everything">
+          <span class="sub" id="zNote"></span>
+          <button id="zOut" aria-label="Zoom out">−</button><button id="zIn" aria-label="Zoom in">+</button><button id="zFit">Fit</button>
+        </div>
       </div>
       <div class="legend" id="ldLegend"></div>
       <div class="sub" id="dsNote" style="margin-bottom:4px"></div>
       <div class="plotwrap">
         <svg id="plot" viewBox="0 0 760 520" width="100%"></svg>
+        <div class="zoomrect" id="zoomRect"></div>
         <div id="tip"></div>
       </div>
     </div>
@@ -491,8 +528,8 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=db572b5d58"></script>
-<script src="static.js?v=db572b5d58"></script>
+<script src="gnn.js?v=81419a82f4"></script>
+<script src="static.js?v=81419a82f4"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -569,7 +606,7 @@ function label(m, p, t) {
 }
 function el(tag, attrs = {}, text) {
   const e = document.createElementNS(NS, tag);
-  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v);
   if (text !== undefined) e.textContent = text;
   return e;
 }
@@ -605,6 +642,7 @@ function renderPreview() {
   $('#rangeWarn').textContent = warn.length ? 'Outside the training data: ' + warn.join(', ') + '. Expect an unreliable answer.' : '';
   moreSummary();
   renderAddSweep();
+  renderOptStart();
 }
 function moreSummary() {
   const d = S && S.designs.find(x => x.id === selectedId), bits = [];
@@ -697,7 +735,7 @@ function bestHere() {
   return ok.length ? ok.reduce((a, b) => (b.ld > a.ld ? b : a)) : null;
 }
 function renderPlot() {
-  const svg = $('#plot'); svg.innerHTML = '';
+  let svg = $('#plot'); svg.innerHTML = '';
   $('#tip').style.display = 'none';
   const W = canvasW(svg), H = plotH(W, W < 560 && upright() ? 1.08 : 0.684), L = 64, R = 24, T = 30, B = 56, pw = W - L - R, ph = H - T - B;
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
@@ -716,6 +754,7 @@ function renderPlot() {
   if (!pts.length && !dsPts.length && !gridPts.length) {
     svg.append(el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': W < 560 ? 12 : 15 },
       'No designs at these conditions yet: estimate one, or start the optimiser.'));
+    ldMap = null; zoomButtons();
     return;
   }
   // axes fitted to the data (the origin is usually far away: drag varies little, lift a lot)
@@ -728,20 +767,46 @@ function renderPlot() {
   const xt = nice(x1 - x0), yt = nice(y1 - y0);
   x0 = Math.floor(x0 / xt) * xt; x1 = Math.ceil(x1 / xt) * xt; y0 = Math.floor(y0 / yt) * yt; y1 = Math.ceil(y1 / yt) * yt;
   x0 = Math.max(0, x0);
+  // zoom: the reader's box, or while the optimiser runs, the region of its designs (until the reader zooms)
+  const fit = { x0, x1, y0, y1 }, cond = `${S.settings.re}|${S.settings.aoa}`, o = S.optimiser;
+  if (ldView && ldView.cond !== cond) ldView = null;
+  if (o.running && !(ldView && ldView.manual && ldView.run === o.run)) {
+    const run = optRunDesigns();
+    if (run.length) ldView = { ...viewAround(run), cond, run: o.run, manual: false };
+  }
+  let xt2 = xt, yt2 = yt;
+  if (ldView) {
+    ({ x0, x1, y0, y1 } = ldView);
+    xt2 = nice(x1 - x0); yt2 = nice(y1 - y0);
+  }
+  ldMap = { W, H, L, T, pw, ph, x0, x1, y0, y1, fit, cond };
+  zoomButtons();
   const X = v => L + (v - x0) / (x1 - x0) * pw, Y = v => T + (y1 - v) / (y1 - y0) * ph;
   const g = el('g');
-  for (let v = x0; v <= x1 + 1e-9; v += xt) {
+  const dec = st => Math.max(0, -Math.floor(Math.log10(st) + 1e-9));
+  for (let v = Math.ceil(x0 / xt2 - 1e-9) * xt2; v <= x1 + 1e-9; v += xt2) {
     g.append(el('line', { x1: X(v), x2: X(v), y1: T, y2: T + ph, stroke: '#eeede8' }));
-    g.append(el('text', { x: X(v), y: T + ph + 18, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b6a65' }, +v.toFixed(6)));
+    g.append(el('text', { x: X(v), y: T + ph + 18, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b6a65' }, +v.toFixed(dec(xt2) + 1)));
   }
-  for (let v = y0; v <= y1 + 1e-9; v += yt) {
+  for (let v = Math.ceil(y0 / yt2 - 1e-9) * yt2; v <= y1 + 1e-9; v += yt2) {
     g.append(el('line', { x1: L, x2: L + pw, y1: Y(v), y2: Y(v), stroke: '#eeede8' }));
-    g.append(el('text', { x: L - 8, y: Y(v) + 4, 'text-anchor': 'end', 'font-size': 12, fill: '#6b6a65' }, +v.toFixed(3)));
+    g.append(el('text', { x: L - 8, y: Y(v) + 4, 'text-anchor': 'end', 'font-size': 12, fill: '#6b6a65' }, +v.toFixed(Math.max(3, dec(yt2) + 1))));
   }
   g.append(el('rect', { x: L, y: T, width: pw, height: ph, fill: 'none', stroke: '#d9d7cf' }));
   g.append(el('text', { x: L + pw / 2, y: H - 12, 'text-anchor': 'middle', 'font-size': 13, fill: '#1c1c1a' }, 'Drag coefficient Cd, counts (1 count = 0.0001)'));
   g.append(el('text', { x: 16, y: T + ph / 2, 'text-anchor': 'middle', 'font-size': 13, fill: '#1c1c1a', transform: `rotate(-90 16 ${T + ph / 2})` }, 'Lift coefficient Cl'));
   svg.append(g);
+  // everything drawn from here on is clipped to the plot, so a zoomed view shows only what is inside it
+  const defs = el('defs'), clip = el('clipPath', { id: 'ldClip' });
+  clip.append(el('rect', { x: L, y: T, width: pw, height: ph }));
+  const arrowHead = el('marker', { id: 'ldArrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 9, markerHeight: 9,
+    markerUnits: 'userSpaceOnUse', orient: 'auto' });
+  arrowHead.append(el('path', { d: 'M0 0.5L10 5L0 9.5L2.6 5z', fill: '#2a6fdb' }));
+  defs.append(clip, arrowHead);
+  svg.append(defs);
+  const outer = svg;
+  svg = el('g', { 'clip-path': 'url(#ldClip)' });
+  outer.append(svg);
   // lines of constant L/D (Cl = L/D × Cd), clipped to the plot
   const best = bestHere();
   const rayLabels = [];
@@ -767,10 +832,6 @@ function renderPlot() {
   if (best && best.cl > 0) ray(best.ld, true);
   if (!pts.length) svg.append(el('text', { x: L + pw / 2, y: T + 22, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': 13 },
     window.STATIC ? 'Click a grey dot, estimate a design, or start the optimiser.' : 'No designs at these conditions yet: estimate one, or start the optimiser.'));
-  // the optimiser's path: each design it accepted as the new best, in order
-  const path = S.designs.filter(d => here(d) && d.accepted_run && d.accepted_run === S.optimiser.run).sort((a, b) => a.id - b.id);
-  if (path.length > 1) svg.append(el('polyline', { points: path.map(d => `${X(d.cd_counts)},${Y(d.cl)}`).join(' '),
-    fill: 'none', stroke: '#2a6fdb', 'stroke-width': 1.2, 'stroke-opacity': .55 }));
   // web version: every precomputed design at this angle, small, under everything else
   for (const r of gridPts) {
     const node = el('circle', { cx: X(r.cd_counts), cy: Y(r.cl), r: 2.6, fill: r.flag ? '#ffffff' : '#c9c7bf',
@@ -810,6 +871,26 @@ function renderPlot() {
       'stroke-width': sel ? 1.6 : 1, 'stroke-dasharray': '3 3', 'stroke-opacity': sel ? 1 : .55 });
     svg.append(line);
     links.set(d.id, line);
+  }
+  // the optimiser's path: an arrow from each design to the next it moved to, numbered by step
+  const path = optPathDesigns(), radius = d => (best && d.id === best.id ? 7.5 : d.source === 'sensitivity' ? 4.5 : 5.5);
+  const stepMarks = [];
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i], ax = X(a.cd_counts), ay = Y(a.cl), bx = X(b.cd_counts), by = Y(b.cl);
+    const len = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / (len || 1), uy = (by - ay) / (len || 1);
+    const ra = radius(a) + 2.5, rb = radius(b) + 2.5, esc = i === 1 && S.optimiser.escape;
+    if (len > ra + rb + 4)
+      svg.append(el('line', { x1: ax + ux * ra, y1: ay + uy * ra, x2: bx - ux * rb, y2: by - uy * rb, stroke: '#2a6fdb',
+        'stroke-width': 1.6, 'stroke-dasharray': esc ? '5 4' : null, 'marker-end': 'url(#ldArrow)', 'pointer-events': 'none' }));
+    // the step's number beside the arrow's middle, clear of the line and of the other numbers
+    const mx = (ax + ux * ra + bx - ux * rb) / 2, my = (ay + uy * ra + by - uy * rb) / 2;
+    const busy = (x, y) => stepMarks.some(([px, py]) => Math.hypot(px - x, py - y) < 18)
+      || pts.some(d => Math.hypot(X(d.cd_counts) - x, Y(d.cl) - y) < 13);
+    const offs = (len > 40 ? [0] : []).concat([13, -13, 24, -24, 36, -36]);
+    const off = offs.find(o => !busy(mx - uy * o, my + ux * o)) ?? offs[0];
+    const lx = mx - uy * off, ly = my + ux * off;
+    stepMarks.push([lx, ly, i, esc, `Step ${i}: ${a.naca} → ${b.naca}, L/D ${a.ld.toFixed(1)} → ${b.ld.toFixed(1)}` +
+      (esc ? ` (from a flagged start to ${esc === 'best' ? 'the best trusted design' : 'the nearest design passing every check'})` : '')]);
   }
   // points
   const tip = $('#tip');
@@ -864,17 +945,123 @@ function renderPlot() {
   }
   if (best && best.cl > 0) {
     // to the right of the point if it fits, else to the left, else centred above it, always inside the plot
+    // ... and clear of the optimiser's step numbers: above, then below the point
     const txt = `${W < 560 ? 'Best' : 'Best trusted'}: ${best.naca}, L/D ${best.ld.toFixed(1)}`, w = txt.length * 7.4;
     const bx = X(best.cd_counts), by = Y(best.cl);
-    let x = bx + 14, anchor = 'start', y = by - 14;
-    if (bx + 14 + w > L + pw) {
-      if (bx - 14 - w >= L) { x = bx - 14; anchor = 'end'; }
-      else { x = Math.min(Math.max(bx, L + w / 2), L + pw - w / 2); anchor = 'middle'; y = by - 18; }
-    }
+    const spots = [[bx + 14, by - 14, 'start'], [bx - 14, by - 14, 'end'], [bx + 14, by + 24, 'start'], [bx - 14, by + 24, 'end'],
+      [Math.min(Math.max(bx, L + w / 2), L + pw - w / 2), by - 18, 'middle'], [Math.min(Math.max(bx, L + w / 2), L + pw - w / 2), by + 28, 'middle']];
+    const left = ([x, , a]) => (a === 'start' ? x : a === 'end' ? x - w : x - w / 2);
+    const fits = sp => left(sp) >= L && left(sp) + w <= L + pw && sp[1] - 13 >= T && sp[1] + 3 <= T + ph;
+    const clear = sp => !stepMarks.some(([mx, my]) => mx > left(sp) - 9 && mx < left(sp) + w + 9 && my > sp[1] - 22 && my < sp[1] + 12);
+    let [x, y, anchor] = spots.find(sp => fits(sp) && clear(sp)) || spots.find(fits) || spots[4];
     svg.append(el('text', { x, y, 'text-anchor': anchor, 'font-size': 13,
       'font-weight': 650, fill: '#2a6fdb', stroke: '#ffffff', 'stroke-width': 4, 'paint-order': 'stroke' }, txt));
   }
+  // the optimiser's step numbers, over everything
+  for (const [lx, ly, i, esc, what] of stepMarks) {
+    const gS = el('g', { cursor: 'default' });
+    gS.append(el('title', {}, what));
+    gS.append(el('circle', { cx: lx, cy: ly, r: 8.5, fill: '#ffffff', stroke: '#2a6fdb', 'stroke-width': 1.4, 'stroke-dasharray': esc ? '3 2' : null }));
+    gS.append(el('text', { x: lx, y: ly + 3.8, 'text-anchor': 'middle', 'font-size': 10.5, 'font-weight': 700, fill: '#1d55b0' }, i));
+    svg.append(gS);
+  }
 }
+
+// ---------------------------------------------------------------- zooming the lift/drag plot
+// ldView: null shows all the data; else the box shown {x0, x1, y0, y1} (drag counts, Cl), with the conditions it
+// belongs to, and manual: the reader chose it (the optimiser's automatic zoom then leaves it alone for that run)
+let ldView = null, ldMap = null;
+function optRunDesigns() {       // the current run's designs here: every design it tried, and its path
+  const o = S.optimiser, ids = new Set([...(o.tried_ids || []), ...(o.path_ids || [])]);
+  return S.designs.filter(d => ids.has(d.id) && here(d) && !d.error && d.ld != null);
+}
+function viewAround(ds) {
+  const xs = ds.map(d => d.cd_counts), ys = ds.map(d => d.cl);
+  let a = Math.min(...xs), b = Math.max(...xs), c = Math.min(...ys), e = Math.max(...ys);
+  const sx = Math.max(b - a, 3), sy = Math.max(e - c, 0.03), mx = (a + b) / 2, my = (c + e) / 2;
+  return { x0: mx - sx * 0.72, x1: mx + sx * 0.72, y0: my - sy * 0.72, y1: my + sy * 0.78 };
+}
+function setView(v, manual = true) {
+  if (!ldMap) return;
+  if (v) {
+    const f = ldMap.fit;
+    if (v.x1 - v.x0 < 0.2 || v.y1 - v.y0 < 0.002) return;                 // closer than this shows nothing more
+    if (v.x0 <= f.x0 && v.x1 >= f.x1 && v.y0 <= f.y0 && v.y1 >= f.y1) v = null;   // shows everything anyway
+  }
+  ldView = v && { x0: v.x0, x1: v.x1, y0: v.y0, y1: v.y1, cond: ldMap.cond, manual, run: S.optimiser.run };
+  renderPlot();
+}
+function zoomBy(k, cx, cy) {     // k < 1 zooms in, around (cx, cy) in data units (the centre if omitted)
+  if (!ldMap) return;
+  const m = ldMap;
+  cx = cx ?? (m.x0 + m.x1) / 2; cy = cy ?? (m.y0 + m.y1) / 2;
+  setView({ x0: cx - (cx - m.x0) * k, x1: cx + (m.x1 - cx) * k, y0: cy - (cy - m.y0) * k, y1: cy + (m.y1 - cy) * k });
+}
+function zoomButtons() {
+  const on = !!ldView;
+  $('#zFit').classList.toggle('on', on);
+  $('#zFit').title = on ? 'Zoomed in: show all the designs again' : 'Showing everything';
+  $('#zNote').textContent = !on ? '' : ldView.manual ? 'zoomed' : 'zoomed to the optimiser';
+}
+function plotPoint(ev) {         // a pointer event, in data units and in the SVG's own units
+  const r = $('#plot').getBoundingClientRect(), m = ldMap, s = m.W / r.width;
+  const vx = (ev.clientX - r.left) * s, vy = (ev.clientY - r.top) * s;
+  return { vx, vy, x: m.x0 + (vx - m.L) / m.pw * (m.x1 - m.x0), y: m.y1 - (vy - m.T) / m.ph * (m.y1 - m.y0),
+           inside: vx >= m.L && vx <= m.L + m.pw && vy >= m.T && vy <= m.T + m.ph };
+}
+$('#zIn').onclick = () => zoomBy(1 / 1.6);
+$('#zOut').onclick = () => zoomBy(1.6);
+$('#zFit').onclick = () => setView(null);
+(() => {
+  const svg = $('#plot'), rect = $('#zoomRect'), wrap = svg.parentElement;
+  let drag = null, dragged = false, raf = 0;
+  svg.addEventListener('pointerdown', ev => {
+    if (!ldMap || ev.button !== 0 || ev.pointerType === 'touch') return;
+    const p0 = plotPoint(ev);
+    if (!p0.inside) return;
+    drag = { p0, pan: ev.shiftKey && !!ldView, view: { ...ldMap }, cx: ev.clientX, cy: ev.clientY };
+    dragged = false;
+  });
+  addEventListener('pointermove', ev => {
+    if (!drag) return;
+    if (!dragged && Math.hypot(ev.clientX - drag.cx, ev.clientY - drag.cy) < 5) return;
+    if (!dragged) { dragged = true; svg.setPointerCapture?.(ev.pointerId); svg.classList.add(drag.pan ? 'panning' : 'zooming'); $('#tip').style.display = 'none'; }
+    if (drag.pan) {
+      const v = drag.view, r = svg.getBoundingClientRect(), s = ldMap.W / r.width;
+      const dx = (ev.clientX - drag.cx) * s / v.pw * (v.x1 - v.x0), dy = (ev.clientY - drag.cy) * s / v.ph * (v.y1 - v.y0);
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => setView({ x0: v.x0 - dx, x1: v.x1 - dx, y0: v.y0 + dy, y1: v.y1 + dy }));
+      return;
+    }
+    const w = wrap.getBoundingClientRect(), sr = svg.getBoundingClientRect(), s = sr.width / ldMap.W;
+    const lo = (v, a, b) => Math.min(b, Math.max(a, v));
+    const xa = lo(ev.clientX, sr.left + ldMap.L * s, sr.left + (ldMap.L + ldMap.pw) * s);
+    const ya = lo(ev.clientY, sr.top + ldMap.T * s, sr.top + (ldMap.T + ldMap.ph) * s);
+    Object.assign(rect.style, { display: 'block', left: Math.min(xa, drag.cx) - w.left + 'px', top: Math.min(ya, drag.cy) - w.top + 'px',
+      width: Math.abs(xa - drag.cx) + 'px', height: Math.abs(ya - drag.cy) + 'px' });
+    drag.end = { clientX: xa, clientY: ya };
+  });
+  addEventListener('pointerup', () => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    setTimeout(() => { dragged = false; }, 60);
+    rect.style.display = 'none'; svg.classList.remove('zooming', 'panning');
+    if (!dragged || d.pan || !d.end) return;
+    const a = d.p0, b = plotPoint(d.end), r = svg.getBoundingClientRect(), s = r.width / ldMap.W;
+    if (Math.abs(b.vx - a.vx) * s < 10 || Math.abs(b.vy - a.vy) * s < 10) return;     // too small: a slip, not a box
+    setView({ x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), y0: Math.min(a.y, b.y), y1: Math.max(a.y, b.y) });
+  });
+  // a drag that ends on a point must not also select it
+  svg.addEventListener('click', ev => { if (dragged) { ev.stopPropagation(); ev.preventDefault(); dragged = false; } }, true);
+  svg.addEventListener('dblclick', ev => { if (ldMap && plotPoint(ev).inside) { ev.preventDefault(); setView(null); } });
+  svg.addEventListener('wheel', ev => {             // pinch on a trackpad arrives as a wheel event with ctrlKey
+    if (!ldMap || !(ev.ctrlKey || ev.metaKey)) return;
+    const p = plotPoint(ev);
+    if (!p.inside) return;
+    ev.preventDefault();
+    zoomBy(Math.exp(Math.max(-0.5, Math.min(0.5, ev.deltaY * (ev.deltaMode ? 0.05 : 0.01)))), p.x, p.y);
+  }, { passive: false });
+})();
 
 // ---------------------------------------------------------------- table
 const COLS = [
@@ -1190,6 +1377,10 @@ function marker(shape, x, y, s, attrs) {
 }
 function legendHtml(items) {
   return items.map(([shape, fill, stroke, label]) => {
+    if (shape === 'path')             // the optimiser's numbered arrows
+      return `<span class="lg"><svg width="34" height="14"><line x1="1" y1="7" x2="18" y2="7" stroke="${stroke}" stroke-width="1.6"/>` +
+        `<path d="M15 3L22 7L15 11L16.8 7z" fill="${stroke}"/><circle cx="28" cy="7" r="5.5" fill="#fff" stroke="${stroke}" stroke-width="1.2"/>` +
+        `<text x="28" y="9.6" text-anchor="middle" font-size="7.5" font-weight="700" fill="#1d55b0">1</text></svg>${label}</span>`;
     const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('width', 14); svg.setAttribute('height', 14);
     svg.append(marker(shape, 7, 7, shape === 'circle' ? 5 : 4.5, { fill, stroke, 'stroke-width': shape === 'cross' ? 1.8 : 1.4 }));
     return `<span class="lg">${svg.outerHTML}${label}</span>`;
@@ -1549,6 +1740,7 @@ function ldLegend(pts, dsPts, gridPts = []) {
   if (has(d => !d.flag && d.source === 'optimiser' && !(best && d.id === best.id))) items.push(['circle', '#9cc0f0', '#2a6fdb', 'optimiser']);
   if (has(d => !d.flag && d.source === 'sensitivity')) items.push(['circle', '#e3e2dc', '#8f8d87', 'sensitivity runs (earlier)']);
   if (best) items.push(['circle', '#2a6fdb', '#1d55b0', 'best trusted']);
+  if (optPathDesigns().length > 1) items.push(['path', 'none', '#2a6fdb', "optimiser's path, by step"]);
   if (has(d => d.flag)) items.push(['circle', '#ffffff', '#c2413b', 'flagged']);
   if (has(d => cfdOf(d).state === 'done')) items.push(['cross', 'none', '#1c1c1a', "CFD check of a design"]);
   const roles = new Set(dsPts.map(c => c.role));
@@ -1584,7 +1776,7 @@ function renderCfdFoot() {
   if (run) {
     const c = cfdOf(run), p = cfdProgress(c), el_ = (S.now - (c.started || S.now)) / 60;
     html = `<b>CFD ${escapeHtml(run.naca)}</b><span class="bar"><i style="width:${(100 * p.frac).toFixed(1)}%"></i></span>` +
-      (c.state === 'converting' ? 'converting' : c.iteration && c.end_iter
+      '<span class="ft">' + (c.state === 'converting' ? 'converting' : c.iteration && c.end_iter
         ? `${Math.round(100 * p.frac)}%, iteration ${c.iteration.toLocaleString('en')} of ${c.end_iter.toLocaleString('en')}` : escapeHtml(c.stage || 'starting'));
     if (c.state === 'converting') left = 1;
     else if (p.frac > 0.02 && c.stage === 'solving') { per = el_ / p.frac / (c.end_iter || endIterOf(run)); left = el_ / p.frac - el_; }
@@ -1594,12 +1786,13 @@ function renderCfdFoot() {
       .sort((a, b) => cfdOf(b).ended - cfdOf(a).ended)[0];
     if (last) per = (cfdOf(last).ended - cfdOf(last).started) / 60 / cfdOf(last).iterations;
   }
+  if (!run) html += '<span class="ft">';
   if (queued.length) html += ` · ${queued.length} queued`;
   if (per != null && (left != null || !run)) {
     const total = (left || 0) + queued.reduce((t, d) => t + per * endIterOf(d), 0);
     if (total > 0) html += ` · all done in about ${fmtDur(total)}`;
   }
-  setHTML(el, html);
+  setHTML(el, html + '</span>');
   el.hidden = false;
 }
 function sepText(s) {      // scan_separation.py's labels, in words
@@ -1826,7 +2019,7 @@ function renderCfd() {
       const c = cfdOf(d), p = ['running', 'converting'].includes(c.state) ? cfdProgress(c) : null;
       return `<tr data-id="${d.id}"><td class="l">#${d.id} ${d.naca}</td><td class="l">${fmtRe(d.re)}, α ${d.aoa}°</td>
         <td class="l">${trustBadges(d)}</td>
-        <td class="l">${p ? `<div class="progress slim"><div style="width:${(100 * p.frac).toFixed(1)}%"></div></div>${escapeHtml(p.text)}`
+        <td class="l state">${p ? `<div class="progress slim"><div style="width:${(100 * p.frac).toFixed(1)}%"></div></div>${escapeHtml(p.text)}`
           : c.state === 'failed' ? `<span class="err">${escapeHtml(c.message || 'failed')}</span>` : `queued, ${queuedAhead(d)} ahead`}</td>
         <td>${['queued', 'running'].includes(c.state) ? `<button data-cancel="${d.id}">Cancel</button>` : ''}</td></tr>`;
     }).join('') + '</table>');
@@ -1925,7 +2118,105 @@ function seqVals(lo, hi, step) {           // lo, lo + step, ... and hi itself, 
   if (hi - v[v.length - 1] > 1e-9 * Math.max(1, Math.abs(hi))) v.push(hi);
   return v;
 }
-function renderLeft() { renderOptList(); renderSweepTab(); renderAddSweep(); }
+// ---------------------------------------------------------------- the optimiser's start, and its path
+const eqv = (a, b) => Math.abs(a - b) < 1e-6;
+// The optimiser starts from the Designer tab's section, moved inside its bounds (the web version: the nearest
+// section of the precomputed grid). What is known of it at these conditions: the design, or null.
+function optStartOf(x) {
+  if (window.STATIC) {
+    const rec = STATIC.selected(x.m, x.p, x.t);
+    if (!rec) return { x, d: null, moved: false };
+    const mine = S.designs.find(d => d.key === rec.key) || rec;
+    const moved = !(eqv(rec.m, x.m) && eqv(rec.t, x.t) && (rec.m === 0 || eqv(rec.p, x.p)));
+    return { x: { m: rec.m, p: rec.p, t: rec.t }, d: mine, moved, grid: true };
+  }
+  const b = S.opt_bounds, cl = (k, v) => Math.min(b[k][1], Math.max(b[k][0], v));
+  const xc = { m: cl('m', x.m), t: cl('t', x.t) };
+  xc.p = xc.m === 0 ? x.p : cl('p', x.p);
+  const moved = !(eqv(xc.m, x.m) && eqv(xc.p, x.p) && eqv(xc.t, x.t));
+  const d = S.designs.find(d => here(d) && eqv(d.m, xc.m) && eqv(d.p, xc.p) && eqv(d.t, xc.t)) || null;
+  return { x: xc, d, moved };
+}
+function flagWords(d) {
+  return (d.flags || []).map(k => (d.flag_reasons && d.flag_reasons[k]) || CHECKS[k].badge).join('; ') || d.flag_reason || 'flagged';
+}
+function renderOptStart() {
+  const box = $('#optStart');
+  if (!box || !S) return;
+  const o = S.optimiser, running = o.running && o.start_id != null;
+  const r = S.re_range, a = S.aoa_range;
+  const condOut = !window.STATIC && !(S.settings.re >= r[0] && S.settings.re <= r[1] && S.settings.aoa >= a[0] && S.settings.aoa <= a[1]);
+  let st, name;
+  if (running) {
+    const d = S.designs.find(x => x.id === o.start_id);
+    st = { d, x: d, moved: false }; name = d ? d.naca : '?';
+  } else {
+    st = optStartOf(params()); name = st.d ? st.d.naca : label(st.x.m, st.x.p, st.x.t);
+  }
+  const d = st.d, best = bestHere();
+  const bits = [`<div>${running ? 'This run started from' : 'Starts from'} <b>${escapeHtml(name)}</b>` +
+    (running ? '' : `<span class="sub">, ${st.grid ? 'the grid section nearest to' : ''} the section in the Designer tab</span>`) +
+    (d && !d.error && d.ld != null ? ` ${trustBadges(d)}` : '') + '</div>'];
+  let flagged = false;
+  if (st.moved && !running) {
+    const ob = S.opt_bounds;
+    bits.push(st.grid
+      ? `<div class="sub">${escapeHtml(label(+$('#m').value, +$('#p').value, +$('#t').value))} is not on the precomputed grid, which runs over camber ` +
+        `${ob.m[0]}–${ob.m[1]}%, position ${ob.p[0]}–${ob.p[1]} and thickness ${ob.t[0]}–${ob.t[1]}%: the optimiser starts from the nearest grid section.</div>`
+      : `<div class="sub">The Designer tab's section is outside the optimiser's range (camber ${ob.m[0]}–${ob.m[1]}%, position ` +
+        `${ob.p[0]}–${ob.p[1]}, thickness ${ob.t[0]}–${ob.t[1]}%): it starts from the nearest section inside it.</div>`);
+  }
+  if (condOut) {
+    flagged = true;
+    bits.push(`<div class="warn">⚠ At Re ${(S.settings.re / 1e6).toFixed(2)} million and α ${S.settings.aoa}° every design is outside the ` +
+      `training ranges (Re ${r[0] / 1e6}–${r[1] / 1e6} million, α ${a[0]}° to ${a[1]}°), so none passes the trust check, and the ` +
+      `optimiser keeps only designs that do. Set conditions inside those ranges to optimise.</div>`.replace(/-(\d)/g, '−$1'));
+  } else if (!d) {
+    bits.push(`<div class="sub">Not estimated at these conditions yet: the optimiser estimates it first. If it fails a check, ` +
+      `the optimiser moves to the nearest design that passes every check and climbs from there.</div>`);
+  } else if (d.error) {
+    flagged = true;
+    bits.push(`<div class="warn">⚠ It could not be estimated: ${escapeHtml(d.error)}</div>`);
+  } else if (d.flag) {
+    flagged = true;
+    bits.push(`<div class="warn">⚠ ${escapeHtml(name)} does not pass every check: ${escapeHtml(flagWords(d))}. ` +
+      `Its L/D (${d.ld != null ? d.ld.toFixed(1) : '–'}) cannot be trusted, so the optimiser will not keep it: ` +
+      (running ? 'it moved first to the nearest design that passes every check, and gives the best design that passes them all.'
+        : 'it moves first to the nearest design along the gradient that passes every check, climbs from there, and gives ' +
+          'the best design that passes them all.') + '</div>');
+    if (!running && best && best.id !== d.id)
+      bits.push(`<button id="optUseBest">Start from the best trusted instead: ${escapeHtml(best.naca)}, L/D ${best.ld.toFixed(1)}</button>`);
+  } else {
+    bits.push(`<div class="sub">L/D ${d.ld.toFixed(1)}, and it passes every check.</div>`);
+  }
+  box.className = 'startbox' + (flagged ? ' flag' : '');
+  setHTML(box, bits.join(''));
+  const ub = $('#optUseBest');
+  if (ub) ub.onclick = () => { const b = bestHere(); if (b) select(b.id); };
+}
+// the run's path: the start, then each design it moved to, in order (the plot's numbered arrows)
+function optPathDesigns() {
+  const o = S.optimiser, ids = o.path_ids && o.path_ids.length ? o.path_ids
+    : S.designs.filter(d => d.accepted_run && d.accepted_run === o.run).sort((a, b) => a.id - b.id).map(d => d.id);
+  const ds = ids.map(id => S.designs.find(d => d.id === id)).filter(d => d && here(d) && !d.error && d.ld != null);
+  return ds.length === ids.length ? ds : ds.filter((d, i) => i === 0 || d.id !== ds[i - 1].id);
+}
+function renderOptPath() {
+  const box = $('#optPath');
+  if (!box || !S) return;
+  const ds = optPathDesigns(), esc = S.optimiser.escape;
+  if (ds.length < 2) { setHTML(box, ''); return; }
+  const rows = ds.map((d, i) => `<tr data-id="${d.id}" class="${d.id === selectedId ? 'sel' : ''}">
+      <td>${i === 0 ? '<span class="sub">start</span>' : `<span class="stepno${i === 1 && esc ? ' esc' : ''}">${i}</span>`}</td>
+      <td class="l nm">${escapeHtml(d.naca)}</td><td>${d.ld.toFixed(1)}</td>
+      <td>${d.flag ? `<span class="trustmark bad" title="${escapeHtml(flagWords(d))}">⚠</span>` : '<span class="trustmark ok" title="passes every check">✓</span>'}</td></tr>`).join('');
+  setHTML(box, `<div class="sub" style="margin:8px 0 2px">The path, step by step (the numbered arrows on the lift/drag plot)` +
+    (esc ? `; step 1, dashed, leaves a flagged start for ${esc === 'best' ? 'the best trusted design' : 'the nearest design that passes every check'}` : '') +
+    `:</div><table class="mini wide"><tr><th class="nosort">Step</th><th class="l nosort">Design</th><th class="nosort">L/D</th>` +
+    `<th class="nosort" title="✓ passes every check; ⚠ flagged">Trust</th></tr>${rows}</table>`);
+  box.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => select(+tr.dataset.id));
+}
+function renderLeft() { renderOptList(); renderOptStart(); renderOptPath(); renderSweepTab(); renderAddSweep(); }
 
 // the designer's button
 function renderAddSweep() {
@@ -2382,10 +2673,10 @@ $('#evaluate').onclick = async () => {
 };
 let pendingSelect = null;
 $('#optimise').onclick = async () => {
-  try { await api('/api/optimise', { budget: +$('#budget').value }); } catch (e) { say(e.message); }
+  try { await api('/api/optimise', { budget: +$('#budget').value, start: params() }); } catch (e) { say(e.message); }
 };
 $('#optBrowser').onclick = async () => {
-  try { await api('/api/optimise', { budget: +$('#budget').value, live: true }); } catch (e) { say(e.message); }
+  try { await api('/api/optimise', { budget: +$('#budget').value, live: true, start: params() }); } catch (e) { say(e.message); }
 };
 $('#stop').onclick = () => api('/api/stop', {}).catch(e => say(e.message));
 $('#dismiss').onclick = () => api('/api/dismiss', {}).catch(() => {});
