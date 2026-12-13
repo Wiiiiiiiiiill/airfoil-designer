@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.1">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.2">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -67,7 +67,7 @@
              border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; box-shadow: 0 6px 20px rgba(0,0,0,.08);
              display: grid; gap: 6px; font-size: 13px; }
   .dspanel .near input { width: 52px; }
-  @container (max-width: 600px) {
+  @container (max-width: 700px) {
     .tabs .tab .tl { display: none; } .tabs .tab .ts { display: inline; }
     .tabs .tab { padding: 8px 9px 9px; }
   }
@@ -204,7 +204,21 @@
   .flaglist table.mini th.nosort { cursor: default; }
   .flaglist tr.picked td { background: rgba(37, 99, 235, 0.08); }
   /* left column: Designer, Optimiser and Sweeps tabs */
-  .ltabs { margin-bottom: 12px; }
+  .ltabs { margin-bottom: 12px; padding: 0 8px; gap: 2px; }
+  .ltabs .tab { flex: 1 1 auto; padding-left: 6px; padding-right: 6px; text-align: center; white-space: nowrap; }
+  .plotcard > .tabs { overflow-x: auto; scrollbar-width: none; }       /* six tabs: never wider than the column */
+  .plotcard > .tabs::-webkit-scrollbar { display: none; }
+  .plotcard > .tabs .tab { flex: none; white-space: nowrap; }
+  details.intro { margin: 0 0 8px; }
+  details.intro > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); }
+  details.intro[open] > summary { margin-bottom: 4px; }
+  .cpnote { margin-top: 10px; max-width: 760px; }
+  /* sensitivity (Sobol) */
+  #sobGrid { margin: 8px 0 4px; font-size: 13px; }
+  #sobGrid .progress { margin: 6px 0 4px; }
+  #sobSummary { margin: 4px 0 10px; font-size: 13px; color: var(--ink); max-width: 760px; }
+  #sobMethod { margin-top: 10px; max-width: 760px; }
+  #sobMethod p { margin: 6px 0; }
   .lpane h3:first-child { margin-top: 4px; }
   .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
   .swlist { display: grid; gap: 2px; margin: 6px 0; }
@@ -313,11 +327,12 @@
       </div>
       <div class="lpane" id="lpane-opt" hidden>
         <h3>Optimise lift/drag ratio</h3>
+        <details class="intro" id="optIntroBox"><summary>Details</summary>
         <div class="sub" id="optIntro">Steepest ascent with the surrogate's own gradient. At each step the 5 models are
           differentiated, as an adjoint solver would be, to get how L/D changes with camber, camber position and thickness
           (the mesh morphed with the wall); the optimiser steps that way and halves the step when the new design is not
           better, or the trust check flags it. It starts from the section in the Designer tab, and keeps only designs that
-          pass every check.</div>
+          pass every check.</div></details>
         <div id="optStart" class="startbox"></div>
         <div class="row" style="margin-top:10px">
           Budget <input id="budget" type="number" min="5" max="200" step="5" value="30" style="width:64px"> new designs
@@ -340,9 +355,10 @@
         </div>
       </div>
       <div class="lpane" id="lpane-sweep" hidden>
+        <details class="intro" id="swIntroBox"><summary>Details</summary>
         <div class="sub" id="swIntro">How close is each design to stall? The lift curve sweeps the angle of attack at one
           Reynolds number; the Reynolds sweep lowers and raises the Reynolds number at one angle. Each point is scored like
-          any design, with its trust check, and can be checked in CFD.</div>
+          any design, with its trust check, and can be checked in CFD.</div></details>
         <div id="swControls">
           <h3>Designs to sweep</h3>
           <div id="swList" class="swlist"></div>
@@ -375,9 +391,10 @@
     <div class="tabs">
       <button class="tab active" data-tab="ld"><span class="tl">Lift against drag</span><span class="ts">Lift/drag</span></button>
       <button class="tab" data-tab="field"><span class="tl">Pressure field</span><span class="ts">Field</span></button>
-      <button class="tab" data-tab="cp"><span class="tl">Surface Cp</span><span class="ts">Surface Cp</span></button>
-      <button class="tab" data-tab="cfd"><span class="tl">CFD checks</span><span class="ts">CFD checks</span></button>
+      <button class="tab" data-tab="cp"><span class="tl">Surface Cp</span><span class="ts">Cp</span></button>
+      <button class="tab" data-tab="cfd"><span class="tl">CFD checks</span><span class="ts">CFD</span></button>
       <button class="tab" data-tab="sweep"><span class="tl">Sweeps</span><span class="ts">Sweeps</span></button>
+      <button class="tab" data-tab="sobol"><span class="tl">Sensitivity</span><span class="ts">Sobol</span></button>
     </div>
 
     <div class="pane" id="pane-ld">
@@ -448,6 +465,31 @@
         <svg id="cpPlot" viewBox="0 0 760 530" width="100%"></svg>
         <div class="tip" id="cptip"></div>
       </div>
+      <div class="sub cpnote"><b>This curve does not rank designs.</b> The app's Cl, Cd and L/D come from the model's own
+        force output, which pools the wall nodes and is trained on lift and drag directly, not from integrating this
+        surface pressure (and the wall shear). Integrated from the predicted fields, drag ranked designs with a rank
+        correlation of only 0.38, against 0.997 for the force output: pressure drag is the small remainder of large
+        pressure forces that nearly cancel, and friction needs the velocity gradient at the wall, so small field errors
+        become large drag errors. Lift suffers less, being the large part of the pressure integral. The curve is here for
+        insight, and it feeds the leading-edge separation check.</div>
+    </div>
+
+    <div class="pane" id="pane-sobol" hidden>
+      <div class="panehead">
+        <h2 id="sobTitle">Sensitivity: Sobol indices</h2>
+        <div class="spacer"></div>
+        <select id="sobOut" title="Output to analyse">
+          <option value="ld">L/D</option><option value="cl">Lift Cl</option><option value="cd">Drag Cd</option>
+          <option value="flag">Trust flag</option>
+        </select>
+      </div>
+      <div class="sub" id="sobSub"></div>
+      <div id="sobGrid"></div>
+      <div class="legend" id="sobLegend"></div>
+      <div class="plotwrap"><svg id="sobPlot" viewBox="0 0 760 300" width="100%"></svg></div>
+      <div id="sobSummary"></div>
+      <div class="plotwrap"><svg id="sobMain" viewBox="0 0 760 220" width="100%"></svg></div>
+      <details class="sub" id="sobMethod"><summary>How it is computed, what it costs, and its limits</summary><div id="sobMethodText"></div></details>
     </div>
 
     <div class="pane" id="pane-cfd" hidden>
@@ -532,8 +574,8 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=81419a82f4"></script>
-<script src="static.js?v=81419a82f4"></script>
+<script src="gnn.js?v=d58006e31b"></script>
+<script src="static.js?v=d58006e31b"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -745,7 +787,7 @@ function nice(span, n = 5) {
 }
 function here(d) { return S && d.re === S.settings.re && d.aoa === S.settings.aoa; }
 function bestHere() {
-  const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null);
+  const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null && d.source !== 'grid');
   return ok.length ? ok.reduce((a, b) => (b.ld > a.ld ? b : a)) : null;
 }
 function renderPlot() {
@@ -753,10 +795,11 @@ function renderPlot() {
   $('#tip').style.display = 'none';
   const W = canvasW(svg), H = plotH(W, W < 560 && upright() ? 1.08 : 0.684), L = 64, R = 24, T = 30, B = 56, pw = W - L - R, ph = H - T - B;
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  const pts = S.designs.filter(d => here(d) && !d.error);
+  const gridDot = d => d.source === 'grid' && d.id !== selectedId && cfdOf(d).state !== 'done';   // the Mac app's Sobol grid
+  const pts = S.designs.filter(d => here(d) && !d.error && !gridDot(d));
   const dsPts = dsVisible();
-  const gridPts = window.STATIC && $('#gridAll') && $('#gridAll').checked
-    ? STATIC.gridAt(S.settings.aoa).filter(r => !STATIC.isOnTable(r)) : [];
+  const gridPts = window.STATIC ? ($('#gridAll') && $('#gridAll').checked ? STATIC.gridAt(S.settings.aoa).filter(r => !STATIC.isOnTable(r)) : [])
+    : S.designs.filter(d => here(d) && !d.error && d.ld != null && gridDot(d));
   $('#plotTitle').textContent = `Lift against drag at Re ${(S.settings.re / 1e6).toFixed(2)} million, α ${S.settings.aoa}°`;
   const nTr = dsPts.filter(c => roleGroup(c.role) === 'train').length, nVa = dsPts.filter(c => c.role === 'val').length;
   const nOt = dsPts.length - nTr - nVa;
@@ -845,7 +888,7 @@ function renderPlot() {
   }
   if (best && best.cl > 0) ray(best.ld, true);
   if (!pts.length) svg.append(el('text', { x: L + pw / 2, y: T + 22, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': 13 },
-    window.STATIC ? 'Click a grey dot, estimate a design, or start the optimiser.' : 'No designs at these conditions yet: estimate one, or start the optimiser.'));
+    gridPts.length ? 'Click a grey dot, estimate a design, or start the optimiser.' : 'No designs at these conditions yet: estimate one, or start the optimiser.'));
   // web version: every precomputed design at this angle, small, under everything else
   for (const r of gridPts) {
     const node = el('circle', { cx: X(r.cd_counts), cy: Y(r.cl), r: 2.6, fill: r.flag ? '#ffffff' : '#c9c7bf',
@@ -853,7 +896,7 @@ function renderPlot() {
     node.addEventListener('mousemove', ev => {
       const box = $('.plotwrap').getBoundingClientRect(), tp = $('#tip');
       placeTip(tp, ev, box);
-      tp.innerHTML = `<b>${r.naca}</b> (precomputed)<br>Cl ${r.cl.toFixed(3)} · Cd ${r.cd_counts.toFixed(1)} counts · L/D ${r.ld.toFixed(1)}` +
+      tp.innerHTML = `<b>${r.naca}</b> (${window.STATIC ? 'precomputed' : 'Sobol grid'})<br>Cl ${r.cl.toFixed(3)} · Cd ${r.cd_counts.toFixed(1)} counts · L/D ${r.ld.toFixed(1)}` +
         (r.flag ? '<br>⚠ flagged: ' + r.flags.map(k => CHECKS[k].badge).join(', ') : '') + '<br><i>click to add it to your table</i>';
     });
     node.addEventListener('mouseleave', () => $('#tip').style.display = 'none');
@@ -1084,7 +1127,7 @@ const COLS = [
   ['disagreement', 'Disagreement'], ['le_risk', 'Sep. risk'], ['flag', 'Trust', 'l'], ['cfd_v', 'CFD check', 'l'], ['source', 'Source', 'l'], ['seconds', 'Time (s)']];
 function renderTable() {
   const best = bestHere();
-  let rows = S.designs.filter(d => !$('#onlyHere').checked || here(d));
+  let rows = S.designs.filter(d => (!$('#onlyHere').checked || here(d)) && (d.source !== 'grid' || d.id === selectedId));
   for (const d of rows) d.cfd_v = cfdSort(d);
   rows.sort((a, b) => {
     const va = a[sortKey], vb = b[sortKey];
@@ -1137,7 +1180,7 @@ let tab = 'ld';
 function setTab(name) {
   tab = name;
   document.querySelectorAll('.plotcard .tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-  for (const p of ['ld', 'field', 'cp', 'cfd', 'sweep']) $('#pane-' + p).hidden = p !== name;
+  for (const p of ['ld', 'field', 'cp', 'cfd', 'sweep', 'sobol']) $('#pane-' + p).hidden = p !== name;
   if (S) renderPane();
 }
 document.querySelectorAll('.plotcard .tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
@@ -1158,6 +1201,7 @@ function renderPane() {
   else if (tab === 'field') renderField();
   else if (tab === 'cfd') renderCfd();
   else if (tab === 'sweep') renderSweep();
+  else if (tab === 'sobol') renderSobol();
   else renderCp();
 }
 function fmtRe(re) { return `Re ${(re / 1e6).toFixed(2)} million`; }
@@ -1535,7 +1579,11 @@ async function renderCp() {
 function drawCp(series) {
   const svg = $('#cpPlot'); svg.innerHTML = '';
   $('#cptip').style.display = 'none';
-  const W = canvasW(svg), PH = Math.max(160, plotH(W, W < 560 && upright() ? 0.78 : 0.47, 170)), L = 64, R = 20, T = 16, H = T + PH + 154, pw = W - L - R;
+  const W = canvasW(svg), PH = Math.max(160, plotH(W, W < 560 && upright() ? 0.78 : 0.47, 170)), L = 64, R = 20, T = 16, pw = W - L - R;
+  // the section below the plot, to scale: one chord is as wide as the x axis's 0 to 1
+  const ref = series[series.length - 1].s, sx = pw / 1.04;
+  const yUp = Math.max(...ref.y, 0.005), yLo = Math.min(...ref.y, -0.005);
+  const secTop = T + PH + 52, yc = secTop + yUp * sx, H = Math.round(secTop + (yUp - yLo) * sx + 24);
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const parts = s => [[0, s.n_upper], [s.n_upper, s.x.length]];
   let lo = 0, hi = 1;
@@ -1572,13 +1620,10 @@ function drawCp(series) {
     for (let i = a; i < b; i++) pts.push(`${X(se.s.x[i]).toFixed(1)},${Y(se.s.cp[i]).toFixed(1)}`);
     svg.append(el('polyline', { points: pts.join(' '), fill: 'none', stroke: se.color, 'stroke-width': 1.7 }));
   });
-  // the section, to scale along x (squeezed vertically if thick)
-  const ref = series[series.length - 1].s, top = T + PH + 58;
-  const ymax = Math.max(...ref.y.map(Math.abs), 0.01), sy = Math.min(pw / 1.04, 34 / ymax);
-  const yc = top + 30;
-  svg.append(el('polygon', { points: ref.x.map((x, i) => `${X(x).toFixed(1)},${(yc - ref.y[i] * sy).toFixed(1)}`).join(' '), fill: '#e9e8e3', stroke: '#6b6a65', 'stroke-width': 1 }));
-  svg.append(el('text', { x: L + pw, y: yc + 34, 'text-anchor': 'end', 'font-size': 11, fill: '#a8a69f' },
-    sy < pw / 1.04 - 1 ? 'section, vertical scale compressed' : 'section, to scale'));
+  // the section, to scale
+  svg.append(el('line', { x1: X(0), x2: X(1), y1: yc, y2: yc, stroke: '#e3e2dc', 'stroke-dasharray': '3 3' }));
+  svg.append(el('polygon', { points: ref.x.map((x, i) => `${X(x).toFixed(1)},${(yc - ref.y[i] * sx).toFixed(1)}`).join(' '), fill: '#e9e8e3', stroke: '#6b6a65', 'stroke-width': 1 }));
+  svg.append(el('text', { x: L + pw, y: H - 6, 'text-anchor': 'end', 'font-size': 11, fill: '#a8a69f' }, 'section, to scale'));
   // legend
   $('#cpLegend').innerHTML = series.map(se => `<span class="lg"><svg width="26" height="12"><line x1="1" y1="6" x2="25" y2="6" stroke="${se.color}" stroke-width="2"/></svg>${escapeHtml(se.label)}</span>`).join('') +
     (series.some(se => se.band && se.s.std) ? '<span class="lg"><svg width="18" height="12"><rect x="1" y="1" width="16" height="10" fill="#2a6fdb" fill-opacity=".16"/></svg>Spread across the models (±1 standard deviation)</span>' : '');
@@ -1737,6 +1782,7 @@ function staticSetup() {
       works) and each point runs the 5 models in your browser (10 to 60 s, depending on the device), so keep sweeps small.`;
   } else {
     $('#swControls').hidden = true;
+    $('#swIntroBox').open = true;                // the tab's only content here
     $('#optSweepRow').style.display = 'none';
     document.querySelector('.plotcard .tab[data-tab=sweep]').style.display = 'none';
     $('#swIntro').innerHTML = `Sweeps need the full app: every angle of attack needs its own CFD mesh, which a browser cannot
@@ -1747,7 +1793,7 @@ function staticSetup() {
 }
 function ldLegend(pts, dsPts, gridPts = []) {
   const items = [];
-  if (gridPts.length) items.push(['circle', '#c9c7bf', '#a8a69f', 'precomputed designs (click to add)']);
+  if (gridPts.length) items.push(['circle', '#c9c7bf', '#a8a69f', window.STATIC ? 'precomputed designs (click to add)' : 'Sobol grid designs (click to add)']);
   const has = f => pts.some(f);
   const best = bestHere();
   if (has(d => !d.flag && d.source !== 'optimiser' && d.source !== 'sensitivity' && !(best && d.id === best.id))) items.push(['circle', '#8f8d87', '#6b6a65', 'yours']);
@@ -2132,6 +2178,224 @@ function seqVals(lo, hi, step) {           // lo, lo + step, ... and hi itself, 
   if (hi - v[v.length - 1] > 1e-9 * Math.max(1, Math.abs(hi))) v.push(hi);
   return v;
 }
+// ---------------------------------------------------------------- sensitivity: Sobol indices on the grid
+// The 3 section parameters, uniform over the grid's box (camber 0-7%, position 2-6 tenths, thickness 6-18%), at
+// the current conditions. The surrogate scores the grid's 180 sections (precomputed in the web version; the Mac
+// app scores them once, in the background); a trilinear interpolant of those answers then stands in for it in a
+// Monte Carlo estimate of the indices (Saltelli's sampling; Saltelli 2010's estimator for the first-order index,
+// Jansen's for the total one), with bootstrap intervals for the Monte Carlo error.
+const SOB_IN = [['m', 'Camber', '% of chord'], ['p', 'Camber position', 'tenths of chord'], ['t', 'Thickness', '% of chord']];
+const SOB_OUT = { ld: ['L/D', d => d.ld, 1, 'L/D'], cl: ['Cl', d => d.cl, 3, 'lift'], cd: ['Cd, counts', d => d.cd_counts, 1, 'drag'],
+                  flag: ['Trust flag (1 if flagged)', d => (d.flag ? 1 : 0), 2, 'the trust flags'] };
+const SOB_N = 8192, SOB_BOOT = 100;
+let sobMemo = { sig: '', res: null };
+function sobGrid() {
+  // the grid at the current conditions: its axes and, for each node, the design scored there (or null)
+  let axes, recs, where;
+  if (window.STATIC) {
+    const g = STATIC.grid();
+    if (!g) return { error: 'The precomputed grid is not loaded yet.' };
+    axes = g.axes; recs = STATIC.gridAt(S.settings.aoa); where = 'web';
+    if (!recs.length) return { error: `The precomputed grid is at Re ${+(g.re / 1e6).toPrecision(6)} million and α ${g.aoas.join(', ')}°: set those conditions to see its sensitivity.` };
+  } else {
+    axes = S.sobol_axes; where = 'mac';
+    if (!axes) return { error: 'Restart the designer: the one running is older than this page.' };
+    recs = S.designs.filter(d => here(d) && !d.error && d.ld != null);
+  }
+  const at = new Map(recs.map(d => [`${+d.m}|${d.m === 0 ? 0 : +d.p}|${+d.t}`, d]));
+  const nodes = [];
+  let missing = 0;
+  for (const m of axes.m) for (const p of axes.p) for (const t of axes.t) {
+    const d = at.get(`${m}|${m === 0 ? 0 : p}|${t}`) || null;
+    nodes.push(d);
+    if (!d && (m !== 0 || p === axes.p[0])) missing += 1;
+  }
+  const total = axes.t.length * (1 + (axes.m.length - 1) * axes.p.length);
+  return { axes, nodes, missing, total, where };
+}
+function mulberry32(a) {
+  return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+function trilinear(axes, vals) {
+  const A = [axes.m, axes.p, axes.t], n = A.map(a => a.length);
+  const cell = (a, x) => { let i = 0; while (i < a.length - 2 && x > a[i + 1]) i++; return [i, (x - a[i]) / (a[i + 1] - a[i])]; };
+  return (x0, x1, x2) => {
+    const [i, u] = cell(A[0], x0), [j, v] = cell(A[1], x1), [k, w] = cell(A[2], x2);
+    let f = 0;
+    for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++) for (let c = 0; c < 2; c++)
+      f += (a ? u : 1 - u) * (b ? v : 1 - v) * (c ? w : 1 - w) * vals[((i + a) * n[1] + j + b) * n[2] + k + c];
+    return f;
+  };
+}
+function sobolIndices(g) {
+  const { axes } = g, lo = [axes.m[0], axes.p[0], axes.t[0]], hi = [axes.m.at(-1), axes.p.at(-1), axes.t.at(-1)];
+  const rnd = mulberry32(20261213), N = SOB_N, d = 3;
+  const A = new Float64Array(N * d), B = new Float64Array(N * d);
+  for (let r = 0; r < N; r++) for (let k = 0; k < d; k++) {
+    A[r * d + k] = lo[k] + rnd() * (hi[k] - lo[k]); B[r * d + k] = lo[k] + rnd() * (hi[k] - lo[k]);
+  }
+  const out = {};
+  for (const [key, [, get]] of Object.entries(SOB_OUT)) {
+    const f = trilinear(axes, g.nodes.map(x => get(x)));
+    const ev = (M, r) => f(M[r * d], M[r * d + 1], M[r * d + 2]);
+    const fA = new Float64Array(N), fB = new Float64Array(N), fAB = [0, 1, 2].map(() => new Float64Array(N));
+    for (let r = 0; r < N; r++) {
+      fA[r] = ev(A, r); fB[r] = ev(B, r);
+      for (let k = 0; k < d; k++) {
+        const x = [A[r * d], A[r * d + 1], A[r * d + 2]]; x[k] = B[r * d + k];
+        fAB[k][r] = f(x[0], x[1], x[2]);
+      }
+    }
+    const est = idx => {
+      let s = 0, s2 = 0;
+      for (const r of idx) { s += fA[r] + fB[r]; s2 += fA[r] * fA[r] + fB[r] * fB[r]; }
+      const n2 = 2 * idx.length, mean = s / n2, V = s2 / n2 - mean * mean;
+      const S1 = [], ST = [];
+      for (let k = 0; k < d; k++) {
+        let a = 0, b = 0;       // (f(B) - mean): centred, or the estimator's noise grows with the mean squared
+        for (const r of idx) { a += (fB[r] - mean) * (fAB[k][r] - fA[r]); b += (fA[r] - fAB[k][r]) ** 2; }
+        S1.push(V > 1e-12 ? a / idx.length / V : 0); ST.push(V > 1e-12 ? b / idx.length / 2 / V : 0);
+      }
+      return { S1, ST, mean, V };
+    };
+    const all = [...Array(N).keys()], main = est(all);
+    const boot = [];
+    const rb = mulberry32(7);
+    for (let b = 0; b < SOB_BOOT; b++) boot.push(est(all.map(() => Math.floor(rb() * N))));
+    const ci = (sel, k) => { const v = boot.map(e => e[sel][k]).sort((x, y) => x - y); return [v[Math.floor(0.025 * SOB_BOOT)], v[Math.ceil(0.975 * SOB_BOOT) - 1]]; };
+    // main effects: the output's mean over the other two parameters, along each one
+    const effects = [0, 1, 2].map(k => {
+      const xs = [...Array(25).keys()].map(i => lo[k] + i / 24 * (hi[k] - lo[k]));
+      return xs.map(xv => {
+        let s = 0;
+        for (let r = 0; r < 2048; r++) { const x = [A[r * d], A[r * d + 1], A[r * d + 2]]; x[k] = xv; s += f(x[0], x[1], x[2]); }
+        return [xv, s / 2048];
+      });
+    });
+    out[key] = { ...main, sd: Math.sqrt(Math.max(main.V, 0)), ci1: [0, 1, 2].map(k => ci('S1', k)), ciT: [0, 1, 2].map(k => ci('ST', k)), effects };
+  }
+  return out;
+}
+function renderSobol() {
+  const g = sobGrid(), sub = $('#sobSub'), box = $('#sobGrid'), w = S.sobol || {};
+  const key = $('#sobOut').value, [oname, , dec] = SOB_OUT[key];
+  $('#sobTitle').textContent = `Sensitivity of ${key === 'flag' ? 'the trust flags' : oname.split(',')[0]} at Re ${(S.settings.re / 1e6).toFixed(2)} million, α ${S.settings.aoa}°`;
+  sub.textContent = 'Which of the section\'s three parameters drive the output, and how much they interact: Sobol indices ' +
+    'over camber 0–7% of chord, camber position 2–6 tenths and thickness 6–18%, each uniform over its range.';
+  const clear = () => { $('#sobPlot').innerHTML = ''; $('#sobMain').innerHTML = ''; setHTML($('#sobSummary'), ''); $('#sobLegend').innerHTML = ''; };
+  if (g.error) { setHTML(box, `<div class="sub">${escapeHtml(g.error)}</div>`); clear(); sobMethod(null); return; }
+  if (g.missing) {
+    const times = S.designs.filter(d => d.seconds && !d.error && d.backend !== 'static').slice(-12).map(d => d.seconds);
+    const per = times.length ? times.reduce((a, b) => a + b) / times.length : 15;
+    const busy = S.optimiser.running || (S.sweeps || {}).running || S.status.evaluating;
+    setHTML(box, w.running
+      ? `<b>Scoring the grid: ${w.done} of ${w.total}</b> <button id="sobStop">Stop</button>
+         <div class="progress"><div style="width:${(100 * w.done / Math.max(1, w.total)).toFixed(1)}%"></div></div><div class="sub">${escapeHtml(w.message || '')}</div>`
+      : `${g.total - g.missing} of the grid's ${g.total} sections are scored at these conditions.
+         <div class="row" style="margin-top:6px"><button class="primary" id="sobRun" ${busy ? 'disabled' : ''}>Score the grid</button>
+         <span class="sub">${g.missing} new design${g.missing === 1 ? '' : 's'}, about ${fmtDur(g.missing * per / 60)} in the background
+         (each is meshed and scored, ${Math.round(per)} s); the same in CFD would take about ${Math.round(g.missing * 80 / 60)} hours.
+         They stay off your table, as grey dots on the lift/drag plot.</span></div>` +
+        (w.message && !w.running ? `<div class="sub" style="margin-top:4px">${escapeHtml(w.message)}</div>` : ''));
+    const rb = $('#sobRun'), sb = $('#sobStop');
+    if (rb) rb.onclick = () => api('/api/sobol/run', {}).catch(e => say(e.message));
+    if (sb) sb.onclick = () => api('/api/stop', {}).catch(e => say(e.message));
+    clear(); sobMethod(g); return;
+  }
+  const uniq = [...new Map(g.nodes.map(d => [d.id ?? d.key, d])).values()], flagged = uniq.filter(d => d.flag).length;
+  const fpct = Math.round(100 * flagged / uniq.length);
+  setHTML(box, `<div class="sub">${g.where === 'web' ? 'The' : 'Your'} ${uniq.length} grid designs at these conditions` +
+    `${g.where === 'web' ? ', precomputed' : ''}; the trust check flags ${flagged} of them (${fpct}%).</div>`);
+  const sig = JSON.stringify([g.nodes.map(d => [d.key, d.ld, d.cl, d.cd_counts, d.flag])]);
+  if (sobMemo.sig !== sig) sobMemo = { sig, res: sobolIndices(g) };
+  const r = sobMemo.res[key];
+  sobBars(r, dec); sobEffects(r, g, key, dec); sobMethod(g, fpct);
+  if (!(r.V > 1e-12)) { setHTML($('#sobSummary'), `${escapeHtml(oname)} does not vary over the grid, so it has no sensitivity to split.`); return; }
+  const order = [0, 1, 2].sort((a, b) => r.ST[b] - r.ST[a]), pct = v => `${Math.round(100 * Math.max(0, v))}%`;
+  const inter = 1 - r.S1.reduce((a, b) => a + Math.max(0, b), 0);
+  const nm = k => SOB_IN[k][1].toLowerCase();
+  const what = SOB_OUT[key][3];
+  setHTML($('#sobSummary'), `<b>${SOB_IN[order[0]][1]} drives ${what} most</b>: on its own it explains ${pct(r.S1[order[0]])} of the ` +
+    `variance across the grid's range, and ${pct(r.ST[order[0]])} with its interactions. Then ${nm(order[1])} (${pct(r.S1[order[1]])} alone, ` +
+    `${pct(r.ST[order[1]])} in total) and ${nm(order[2])} (${pct(r.S1[order[2]])}, ${pct(r.ST[order[2]])}). Interactions account for ` +
+    `${pct(inter)} of the variance (1 − the sum of the first-order indices). ` +
+    (key === 'flag' ? `The trust check flags ${pct(r.mean)} of the grid's range.` : `Mean ${r.mean.toFixed(dec)}, standard deviation ${r.sd.toFixed(dec)}.`));
+}
+function sobBars(r, dec) {
+  const svg = $('#sobPlot'); svg.innerHTML = '';
+  const W = canvasW(svg), H = 250, L = 52, R = 16, T = 18, B = 40, pw = W - L - R, ph = H - T - B;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const Y = v => T + (1 - Math.max(0, Math.min(1, v))) * ph;
+  for (let v = 0; v <= 1.0001; v += 0.2) {
+    svg.append(el('line', { x1: L, x2: L + pw, y1: Y(v), y2: Y(v), stroke: v === 0 ? '#c9c7bf' : '#eeede8' }));
+    svg.append(el('text', { x: L - 8, y: Y(v) + 4, 'text-anchor': 'end', 'font-size': 12, fill: '#6b6a65' }, v.toFixed(1)));
+  }
+  const gw = pw / 3, bw = Math.min(46, gw / 3.2);
+  SOB_IN.forEach(([, name], k) => {
+    const cx = L + gw * (k + 0.5);
+    [[r.S1[k], r.ci1[k], '#2a6fdb', '#2a6fdb', -1], [r.ST[k], r.ciT[k], '#dbe7fb', '#2a6fdb', 1]].forEach(([v, ci, fill, stroke, side]) => {
+      const x = cx + side * (bw / 2 + 3) - bw / 2;
+      svg.append(el('rect', { x, y: Y(v), width: bw, height: Math.max(0, Y(0) - Y(v)), fill, stroke, 'stroke-width': 1.2 }));
+      const mx = x + bw / 2;
+      svg.append(el('path', { d: `M${mx} ${Y(ci[0])}V${Y(ci[1])}M${mx - 5} ${Y(ci[0])}H${mx + 5}M${mx - 5} ${Y(ci[1])}H${mx + 5}`, stroke: '#1c1c1a', 'stroke-width': 1 }));
+      svg.append(el('text', { x: mx, y: Math.min(Y(v), Y(ci[1])) - 5, 'text-anchor': 'middle', 'font-size': 11.5, fill: '#1c1c1a',
+        stroke: '#ffffff', 'stroke-width': 3, 'paint-order': 'stroke' }, Math.max(0, v).toFixed(2)));
+    });
+    svg.append(el('text', { x: cx, y: H - 14, 'text-anchor': 'middle', 'font-size': 13, fill: '#1c1c1a' }, name));
+  });
+  svg.append(el('text', { x: 14, y: T + ph / 2, 'text-anchor': 'middle', 'font-size': 12.5, fill: '#1c1c1a', transform: `rotate(-90 14 ${T + ph / 2})` }, 'Share of variance'));
+  $('#sobLegend').innerHTML = '<span class="lg"><svg width="14" height="12"><rect x="1" y="1" width="12" height="10" fill="#2a6fdb"/></svg>first-order index: the parameter alone</span>' +
+    '<span class="lg"><svg width="14" height="12"><rect x="1" y="1" width="12" height="10" fill="#dbe7fb" stroke="#2a6fdb"/></svg>total index: with its interactions</span>' +
+    '<span class="lg"><svg width="14" height="12"><path d="M7 1V11M3 1H11M3 11H11" stroke="#1c1c1a"/></svg>95% interval of the Monte Carlo estimate</span>';
+}
+function sobEffects(r, g, key, dec) {
+  const svg = $('#sobMain'); svg.innerHTML = '';
+  const W = canvasW(svg), narrow = W < 560, H = narrow ? 560 : 210, cols = narrow ? 1 : 3, rows = narrow ? 3 : 1;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const all = r.effects.flat().map(p => p[1]);
+  let y0 = Math.min(...all), y1 = Math.max(...all);
+  if (y1 - y0 < 1e-9) { y0 -= 1; y1 += 1; }
+  const yt = nice(y1 - y0, 4); y0 = Math.floor(y0 / yt) * yt; y1 = Math.ceil(y1 / yt) * yt;
+  const cw = W / cols, chh = H / rows;
+  svg.append(el('text', { x: 4, y: 12, 'font-size': 12, fill: '#6b6a65' }, `Main effects: the mean ${SOB_OUT[key][0].split(' (')[0]} along each parameter, over the other two`));
+  r.effects.forEach((pts, k) => {
+    const ox = (k % cols) * cw, oy = Math.floor(k / cols) * chh + 18, L = ox + 50, R = 12, T = oy + 8, B = 40, pw = cw - (L - ox) - R, ph = chh - 18 - 8 - B;
+    const xa = g.axes[SOB_IN[k][0]], x0 = xa[0], x1 = xa.at(-1);
+    const X = v => L + (v - x0) / (x1 - x0) * pw, Y = v => T + (y1 - v) / (y1 - y0) * ph;
+    for (let v = y0; v <= y1 + 1e-9; v += yt) {
+      svg.append(el('line', { x1: L, x2: L + pw, y1: Y(v), y2: Y(v), stroke: '#eeede8' }));
+      if (k % cols === 0 || narrow) svg.append(el('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end', 'font-size': 11, fill: '#6b6a65' }, +v.toFixed(Math.max(0, dec))));
+    }
+    for (const v of xa) svg.append(el('text', { x: X(v), y: T + ph + 15, 'text-anchor': 'middle', 'font-size': 11, fill: '#6b6a65' }, v));
+    svg.append(el('rect', { x: L, y: T, width: pw, height: ph, fill: 'none', stroke: '#d9d7cf' }));
+    svg.append(el('polyline', { points: pts.map(([x, y]) => `${X(x).toFixed(1)},${Y(y).toFixed(1)}`).join(' '), fill: 'none', stroke: '#2a6fdb', 'stroke-width': 2 }));
+    svg.append(el('text', { x: L + pw / 2, y: T + ph + 32, 'text-anchor': 'middle', 'font-size': 12, fill: '#1c1c1a' }, `${SOB_IN[k][1]}, ${SOB_IN[k][2]}`));
+  });
+}
+function sobMethod(g, flaggedPct) {
+  const evals = SOB_N * 5, cfdYears = evals * 80 / 60 / 24 / 365, surDays = evals * 15 / 3600 / 24, n = g && g.total ? g.total : 180;
+  setHTML($('#sobMethodText'), `<p><b>What the indices say.</b> Sobol indices split the variance of an output over its inputs. The first-order
+    index of a parameter is the share of the variance it explains on its own (the variance of the output's mean at a fixed value of that
+    parameter); its total index adds every interaction it takes part in, so the gap between the two bars is its interaction share. For
+    example, camber position does nothing on a symmetric section, which shows up as interaction with camber.</p>
+    <p><b>How they are computed.</b> The surrogate scores the grid's ${n} sections (camber 0–7%, position 2–6 tenths, thickness 6–18% of
+    chord) at the current conditions. A trilinear interpolant of those answers stands in for the surrogate between them, and a Monte Carlo
+    estimate with Saltelli's sampling uses ${SOB_N.toLocaleString('en')} base samples, which is N(d + 2) = ${evals.toLocaleString('en')}
+    evaluations of it: Saltelli's 2010 estimator for the first-order indices and Jansen's for the total ones. The whiskers are 95%
+    bootstrap intervals (${SOB_BOOT} resamples), for the Monte Carlo error only.</p>
+    <p><b>What it costs, and why the surrogate makes it free.</b> The ${n} sections take about ${Math.round(n * 15 / 60)} minutes on the
+    surrogate (precomputed in the web version); in CFD, at about 80 minutes a case, they would take about ${Math.round(n * 80 / 60)}
+    hours. Run directly, the ${evals.toLocaleString('en')} evaluations would take about ${surDays.toFixed(0)} days on the surrogate and
+    about ${cfdYears.toFixed(0)} years of CFD; on the interpolant they take a fraction of a second. Once a surrogate exists, a
+    global sensitivity study like this one comes almost for free.</p>
+    <p><b>Limits.</b> Between grid points the interpolant stands in for the surrogate, so effects finer than the grid's spacing are smoothed
+    out. The indices describe the surrogate, not the physics${flaggedPct != null ? `, and the trust check flags ${flaggedPct}% of the grid` : ''}:
+    there its predictions are least certain, and choosing the Trust flag output shows which parameters drive the flags. Re and α are fixed
+    at the current conditions; the Sweeps tab varies them for a few designs. The ranges are the grid's, uniform: other ranges or
+    distributions give other indices.</p>`);
+}
+$('#sobOut').addEventListener('input', () => S && renderSobol());
+
 // ---------------------------------------------------------------- the optimiser's start, and its path
 const eqv = (a, b) => Math.abs(a - b) < 1e-6;
 // The optimiser starts from the Designer tab's section, moved inside its bounds (the web version: the nearest
@@ -2265,7 +2529,7 @@ $('#addSweep').onclick = async () => {
 // the optimiser tab's list: the best designs at these conditions, to tick for sweeping
 const optSel = new Set();
 let optSig = '';
-function optRows() { return S.designs.filter(d => here(d) && !d.error && d.ld != null).sort((a, b) => b.ld - a.ld).slice(0, 12); }
+function optRows() { return S.designs.filter(d => here(d) && !d.error && d.ld != null && d.source !== 'grid').sort((a, b) => b.ld - a.ld).slice(0, 12); }
 function renderOptList() {
   const rows = optRows(), inSet = new Set(sweepDesigns().map(s => s.key)), ticks = FULL() && !swOld();
   for (const k of [...optSel]) if (!rows.some(d => geomKey(d) === k) || inSet.has(k)) optSel.delete(k);

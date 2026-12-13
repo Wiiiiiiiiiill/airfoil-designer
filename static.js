@@ -1002,6 +1002,7 @@
     browserBusy: () => browserBusy,
     selected: (m, p, t) => { const x = snap(m, p, t, st.settings.aoa); return D.byKey.get(keyOf(x.aoa, x.m, x.p, x.t)); },
     gridAt: aoa => (D.grid && (!LIVE() || st.settings.re === D.grid.re) ? D.grid.designs.filter(d => d.aoa === aoa) : []),
+    grid: () => D.grid && { re: D.grid.re, aoas: D.grid.aoas, axes: D.grid.axes },
     connected: () => LIVE(),
     service: () => ({ url: SVC.url, ok: SVC.ok, error: SVC.error, paused: SVC.paused, health: SVC.health }),
     isOnTable: rec => st.designs.some(d => d._src.kind === 'grid' && d._src.key === keyOf(rec.aoa, rec.m, rec.p, rec.t)),
