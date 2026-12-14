@@ -760,9 +760,7 @@
       r.disagreement_on = { cl: 'lift', cd: 'drag', fields: 'flow fields' }[worst];
       if (ratios[worst] > cal.threshold)
         flags.disagreement = `the models disagree ${near(ratios[worst], cal.threshold)} times as much as usual on ${r.disagreement_on} (flag above ${cal.threshold})`;
-      const pt = cal.physics_threshold != null ? cal.physics_threshold : 1;
-      if (r.le_risk >= pt)
-        flags.separation = `Stratford predicts separation near the leading edge, ${side} surface (risk ${near(r.le_risk, pt)}, flag at ${pt})`;
+      // Stratford's leading-edge check no longer flags designs (le_risk is still reported)
     }
     Object.assign(r, { flags: Object.keys(flags), flag_reasons: flags, flag: Object.keys(flags).length > 0,
                        flag_reason: Object.values(flags).join('; ') });

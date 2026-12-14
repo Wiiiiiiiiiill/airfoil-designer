@@ -16,8 +16,17 @@
     version: 1, designs: [], nextId: 1, last_error: null,
     status: { text: 'Loading the precomputed designs', since: Date.now() / 1000, busy: true },
     optimiser: { running: false, evals: 0, budget: 0, message: '', stop: false, start_id: null, best_id: null, run: 0,
-                 path_ids: [], tried_ids: [], escape: null },
+                 path_ids: [], tried_ids: [], escape: null, mode: 'local', best_flagged_id: null, explore_at: null, starts: [] },
   };
+  // The leading-edge (Stratford) check no longer flags designs: drop its flag from answers saved before
+  function dropLE(d) {
+    if (!d || !(d.flags || []).includes('separation')) return d;
+    d.flags = d.flags.filter(f => f !== 'separation');
+    if (d.flag_reasons) delete d.flag_reasons.separation;
+    d.flag = d.flags.length > 0;
+    d.flag_reason = Object.values(d.flag_reasons || {}).join('; ');
+    return d;
+  }
   const bump = () => { st.version += 1; };
   const keyOf = (a, m, p, t) => `${(+a).toFixed(3)}|${(+m).toFixed(2)}|${(+p).toFixed(2)}|${(+t).toFixed(2)}`;
   const nearest = (list, v) => list.reduce((b, x) => (Math.abs(x - v) < Math.abs(b - v) ? x : b), list[0]);
@@ -102,6 +111,8 @@
 
   const ready = (async () => {
     const [grid, examples, dataset] = await Promise.all([file('grid.json'), file('examples.json'), file('dataset.json')]);
+    grid.designs.forEach(dropLE);
+    (examples.designs || []).forEach(e => { dropLE(e); if (e.cfd && e.cfd.state === 'done') judge(e, grid.limits); });
     D.grid = grid; D.examples = examples; D.dataset = dataset.cases || [];
     D.byKey = new Map(grid.designs.map(d => [keyOf(d.aoa, d.m, d.p, d.t), d]));
     st.settings = { re: grid.re, aoa: grid.aoas.includes(4) ? 4 : grid.aoas[0], limits: grid.limits };
@@ -153,17 +164,20 @@
   // A flagged start (its L/D cannot be trusted) first moves to the nearest section along its gradient, or against
   // it, that passes every check, whatever its L/D; failing that, to fallback(), the best trusted design known here.
   const SPACING = () => { const A = D.grid.axes, sp = v => (v.length > 1 ? (v[v.length - 1] - v[0]) / (v.length - 1) : 1); return [sp(A.m), sp(A.p), sp(A.t)]; };
-  async function ascend(ix, score, gradAt, budget, o, say, fallback) {
+  // explore: the climb past the trusted designs, from the best trusted one: it accepts flagged designs (never outside the
+  // training ranges), adds to the path and leaves o.best_id alone
+  async function ascend(ix, score, gradAt, budget, o, say, fallback, explore = false) {
     const A = D.grid.axes, axes = [A.m, A.p, A.t], feasible = d => d && !d.flag && d.ld != null;
+    const ok = explore ? explorable : feasible;
     const counted = new Set(), path = [], steps = [];
     const visit = async c => { const d = await score(c); if (d) counted.add(d.key); return d; };
-    const accept = d => { if (o) { d.accepted_run = o.run; o.best_id = d.id; if (!o.path_ids.includes(d.id)) o.path_ids.push(d.id); } };
+    const accept = d => { if (o) { d.accepted_run = o.run; if (!explore) o.best_id = d.id; if (!o.path_ids.includes(d.id)) o.path_ids.push(d.id); } };
     const stopped = () => o && o.stop;
     let best = await visit(ix), escape = null;
     if (!best) return { best, path, steps, evals: counted.size, status: 'start flagged' };
-    if (o) o.path_ids = [best.id];
+    if (o && !explore) o.path_ids = [best.id];
     path.push(best.naca);
-    if (!feasible(best)) {
+    if (!explore && !feasible(best)) {
       const start = best, g = await gradAt(best);
       steps.push({ at: best.naca, ld: best.ld, grad: g.dld });
       const sp = SPACING(), gi = g.dld.map((v, k) => v * sp[k]);
@@ -215,7 +229,7 @@
         if (counted.size >= budget || stopped()) { status = stopped() ? 'stopped' : 'budget'; break outer; }
         if (say) say(best, c, g, s);
         const d = await visit(c);
-        if (feasible(d) && d.ld > best.ld + 1e-6) {
+        if (ok(d) && d.ld > best.ld + 1e-6) {
           ix = c; best = d; path.push(d.naca); moved = true;
           reach = Math.min(3, Math.max(1.5, 1.5 * s));
           accept(d);
@@ -228,6 +242,24 @@
     if (stopped()) status = 'stopped';
     return { best, path, steps, evals: counted.size, status, escape };
   }
+  const explorable = d => d && d.ld != null && !d.error && !(d.flags || []).includes('range');
+  // the run's two answers, among every design it scored: the best that passes every check, and the best flagged one,
+  // inside the training ranges, that beats it (a candidate for a CFD check)
+  function answers(o) {
+    const ids = new Set([...o.tried_ids, ...o.path_ids]);
+    const ds = st.designs.filter(d => ids.has(d.id) && d.ld != null && !d.error);
+    const max = list => list.reduce((b, d) => (!b || d.ld > b.ld ? d : b), null);
+    const bt = max(ds.filter(d => !d.flag)), bf = max(ds.filter(d => d.flag && explorable(d) && (!bt || d.ld > bt.ld)));
+    o.best_id = bt ? bt.id : null; o.best_flagged_id = bf ? bf.id : null;
+    return [bt, bf];
+  }
+  function answerText(bt, bf) {
+    let s = bt ? `Best trusted: ${bt.naca}, L/D ${bt.ld.toFixed(1)}.` : 'No design it scored passes every check.';
+    if (bf) s += ` Best flagged, worth a CFD check: ${bf.naca}, L/D ${bf.ld.toFixed(1)} (${(bf.flags || []).map(k => FLAG_WORDS[k] || k).join(', ') || 'flagged'}` +
+      (bt ? `; ${bf.ld >= bt.ld ? '+' : '−'}${Math.abs(bf.ld - bt.ld).toFixed(1)} on the trusted one` : '') + ').';
+    else s += ' No flagged design it scored beats it.';
+    return s;
+  }
   const gridIndex = d => { const A = D.grid.axes; return [A.m.indexOf(nearest(A.m, d.m)), A.p.indexOf(nearest(A.p, d.m === 0 ? 4 : d.p)), A.t.indexOf(nearest(A.t, d.t))]; };
   const gridAt = (ix, a) => { const A = D.grid.axes; return D.byKey.get(keyOf(a, A.m[ix[0]], A.m[ix[0]] === 0 ? 0 : A.p[ix[1]], A.t[ix[2]])); };
   const nacaName = x => (x.m === 0 ? `NACA 00${String(Math.round(x.t)).padStart(2, '0')}`
@@ -238,12 +270,49 @@
   const fmtGrad = g => `${g[0] >= 0 ? '+' : '−'}${Math.abs(g[0]).toFixed(2)} per % camber, ${g[1] >= 0 ? '+' : '−'}${Math.abs(g[1]).toFixed(2)} per tenth of position, ` +
     `${g[2] >= 0 ? '+' : '−'}${Math.abs(g[2]).toFixed(2)} per % thickness`;
 
-  async function optimise(budget, live, from) {
+  // The global search on the web version: the precomputed grid is itself a design over the whole range, so every one of
+  // its sections at this angle is read from the saved answers (an exhaustive search of the grid, exact at its spacing).
+  // The answers: the best trusted section and the best flagged one that beats it; the grid's best local maxima (a section
+  // no neighbour on the grid beats) show whether the landscape has one peak or several.
+  function globalGrid(o, a) {
+    const A = D.grid.axes, all = D.grid.designs.filter(d => d.aoa === a && d.ld != null && !d.error);
+    const idx = d => gridIndex(d), at = new Map(all.map(d => [idx(d).join(), d]));
+    const trusted = all.filter(d => !d.flag);
+    const maxima = trusted.filter(d => {
+      const [i, j, k] = idx(d);
+      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+        const n = at.get([i + di, j + dj, k + dk].join());
+        if (n && n !== d && !n.flag && n.ld > d.ld) return false;
+      }
+      return true;
+    }).sort((x, y) => y.ld - x.ld);
+    const max = list => list.reduce((b, d) => (!b || d.ld > b.ld ? d : b), null);
+    const btRec = max(trusted), bfRec = max(all.filter(d => d.flag && explorable(d) && (!btRec || d.ld > btRec.ld)));
+    for (const rec of [btRec, bfRec]) if (rec) { const [d] = addDesign(rec, 'optimiser'); o.tried_ids.push(d.id); }
+    const [bt, bf] = answers(o);
+    o.path_ids = []; o.start_id = null;
+    o.starts = maxima.slice(0, 3).map(d => ({ start: '', naca: d.naca, ld: Math.round(d.ld * 100) / 100 }));
+    o.evals = all.length;
+    o.message = `Global search over the precomputed grid: all ${all.length} sections at α ${a}° (camber ${A.m[0]}–${A.m[A.m.length - 1]}%, ` +
+      `position ${A.p[0]}–${A.p[A.p.length - 1]}, thickness ${A.t[0]}–${A.t[A.t.length - 1]}%), read from the saved answers: an exhaustive ` +
+      `search of the grid, exact at its spacing. ${maxima.length} local maxima among the ${trusted.length} trusted sections` +
+      (maxima.length ? ` (${o.starts.map(x => `${x.naca}, L/D ${x.ld.toFixed(1)}`).join('; ')}${maxima.length > 3 ? '; …' : ''})` : '') +
+      `. ${answerText(bt, bf)}`;
+  }
+
+  async function optimise(budget, live, from, mode = 'local') {
     const o = st.optimiser, a = st.settings.aoa;
     Object.assign(o, { running: true, evals: 0, budget, stop: false, message: 'Starting', start_id: null, best_id: null,
                        run: o.run + 1, live: !!live, frac: 0, started: Date.now(), reused: 0, finished: 0, phase: '', grad: null,
-                       path_ids: [], tried_ids: [], escape: null });
+                       path_ids: [], tried_ids: [], escape: null, mode, best_flagged_id: null, explore_at: null, starts: [] });
     bump();
+    if (mode === 'global') {
+      try { globalGrid(o, a); } catch (e) { o.message = `The global search failed: ${e.message}`; }
+      o.running = false;
+      st.status = { text: 'Optimiser finished (global search of the grid)', since: Date.now() / 1000, busy: false };
+      bump();
+      return;
+    }
     const feasible = d => d && !d.flag && d.ld != null;
     const trustedHere = () => st.designs.filter(d => d._src.kind === 'grid' && d.aoa === a && feasible(d));
     const here = trustedHere();
@@ -300,10 +369,21 @@
       bump();
     };
     st.status = { text: `Optimiser: gradients${live ? ' and designs' : ''} computed in your browser`, since: Date.now() / 1000, busy: true };
-    let r;
+    let r, ex = null;
     try {
       o.message = `${note}Starting from ${nacaName(from)}`; bump();
       r = await ascend(start, score, gradAt, budget, o, say, fallback);
+      // past the trusted designs, from the best trusted one: flagged designs are candidates for a CFD check
+      if (!o.stop && r.best && (r.status === 'converged' || r.status === 'stationary') && r.evals < budget) {
+        o.explore_at = o.path_ids.length;
+        const say2 = (best, c, g, delta) => {
+          const cand = gridAt(c, a);
+          o.message = `Past the trusted designs, at ${best.naca} (L/D ${best.ld.toFixed(1)}): ${live ? 'computing' : 'trying'} ` +
+            `${cand ? cand.naca : '...'}, ${delta.toFixed(2)} grid steps along the gradient`;
+          bump();
+        };
+        ex = await ascend(gridIndex(r.best), score, gradAt, budget - r.evals, o, say2, null, true);
+      }
     } catch (e) {
       r = { error: e };
     }
@@ -328,7 +408,12 @@
         : r.status === 'converged' ? `Converged on the grid: ${b.naca}, L/D ${b.ld.toFixed(1)}: no section along its gradient is better and trusted`
         : r.status === 'stationary' ? `Converged: ${b.naca}, L/D ${b.ld.toFixed(1)}, where the gradient points out of the grid's bounds`
         : `Budget used. Best: ${b.naca}, L/D ${b.ld.toFixed(1)}`);
-      o.message += `. Path: ${r.path.join(' → ')}; ${r.steps.length} gradient${r.steps.length === 1 ? '' : 's'} and ${r.evals} design${r.evals === 1 ? '' : 's'}`;
+      if (ex && ex.best) o.message += ex.best.key === b.key ? '. Past the trusted designs, no step along the gradient was better'
+        : `. Past the trusted designs the climb reached ${ex.best.naca}, L/D ${ex.best.ld.toFixed(1)}${ex.best.flag ? ' (flagged)' : ''}`;
+      const [bt, bf] = answers(o);
+      o.message += `. ${answerText(bt, bf).replace(/\.$/, '')}`;
+      const nSteps = r.steps.length + (ex ? ex.steps.length : 0), nEvals = r.evals + (ex ? ex.evals : 0);
+      o.message += `. Path: ${r.path.concat(ex ? ex.path.slice(1) : []).join(' → ')}; ${nSteps} gradient${nSteps === 1 ? '' : 's'} and ${nEvals} design${nEvals === 1 ? '' : 's'}`;
       if (live) {
         o.message += `, all computed in your browser in ${took}` + (o.reused ? ` (${o.reused} design${o.reused === 1 ? '' : 's'} computed earlier in this visit).` : '.');
         if (r.status !== 'stopped') {         // the same search on the saved answers, with the same gradients
@@ -478,8 +563,8 @@
     const errCl = Math.abs(d.cl - refCl), errCd = Math.abs(d.cd - refCd) * 1e4;
     const wrongCd = errCd > limits.cd_counts, wrongCl = errCl > limits.cl, wrong = wrongCd || wrongCl;
     const le = !!c.le_separation, checks = {}, fired = new Set(d.flags || []);
-    for (const k of ['range', 'disagreement', 'separation']) {
-      const claim = k === 'separation' ? le : wrong;
+    for (const k of ['range', 'disagreement']) {          // the leading-edge check no longer flags designs
+      const claim = wrong;
       if (fired.has(k)) checks[k] = claim ? 'warranted' : 'false alarm';
       else if (claim && k !== 'range') checks[k] = 'missed';
     }
@@ -510,6 +595,7 @@
               source: pr.source || 'cfd', created: new Date((j.queued_at || Date.now() / 1000) * 1000).toISOString().slice(0, 19), seconds: 0,
               flags: pr.flags || [], flag: !!(pr.flags || []).length, flag_reasons: pr.flag_reasons || {},
               flag_reason: Object.values(pr.flag_reasons || {}).join('; '), _src: { kind: 'cfd', job: j.id } };
+        dropLE(d);
         if (d.cd_counts == null) d.cd_counts = d.cd * 1e4;
         if (d.ld == null) d.ld = d.cl / d.cd;
         st.designs.push(d);
@@ -788,7 +874,7 @@
       const name = decodeURIComponent(path.split('/').pop()), all = await file('cases.json'), c = all[name];
       const meta = D.dataset.find(x => x.name === name);
       return c && meta ? json({ ...meta, ...c })
-        : fail('The web version includes the surface pressure of the validation runs, the separation study and the training runs near its angles, not of this one.');
+        : fail('The web version includes the surface pressure of the validation runs and the training runs near its angles, not of this one.');
     }
     if (path === '/api/evaluate' && LIVE()) return liveEvaluate(body);
     if (path === '/api/settings' && LIVE()) {
@@ -825,11 +911,13 @@
     if (path === '/api/optimise') {
       if (st.optimiser.running) return fail('The optimiser is already running.');
       if (browserBusy) return fail('The model is already running in your browser.');
-      if (!STATIC.canRunModel()) return fail('The optimiser needs the model files, which this copy of the site does not have.');
+      const mode = body.mode === 'global' ? 'global' : 'local';
+      if (mode === 'global' && body.live) return fail('The global search reads the saved answers: run it without the browser.');
+      if (mode === 'local' && !STATIC.canRunModel()) return fail('The optimiser needs the model files, which this copy of the site does not have.');
       if (LIVE() && (st.settings.re !== D.grid.re || !D.grid.aoas.includes(st.settings.aoa)))
         return fail(`The optimiser searches the precomputed grid at Re ${fmtG(D.grid.re / 1e6)} million and α ${D.grid.aoas.join(', ')}°: set those conditions first.`);
       if (liveBusy) return fail('Wait for the estimate or sweep under way to finish.');
-      optimise(Math.max(1, +body.budget || 30), !!body.live, body.start);
+      optimise(Math.max(1, +body.budget || 30), !!body.live, body.start, mode);
       return json({ ok: true });
     }
     if (path === '/api/stop') {

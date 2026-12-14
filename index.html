@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.2">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.3">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -159,6 +159,10 @@
   #cfdQueueList td.state { white-space: normal; min-width: 150px; }
   .cfdbox .sub { overflow-wrap: anywhere; }
   /* the optimiser's start design, and its path */
+  .answers { margin-top: 8px; }
+  .answers .ans { display: flex; gap: 8px; align-items: flex-start; padding: 6px 9px; border-radius: 8px; margin-top: 5px; cursor: pointer; font-size: 13.5px; }
+  .answers .ans.ok { background: #e9f3ed; } .answers .ans.bad { background: var(--flag-soft); } .answers .ans.none { cursor: default; padding: 2px 9px; }
+  .answers .ico { font-weight: 700; } .answers .ans.ok .ico { color: var(--ok); } .answers .ans.bad .ico { color: var(--flag); }
   .startbox { margin-top: 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fcfcfa; font-size: 13px; }
   .startbox.flag { border-color: #e9bcb9; background: #fdf5f4; }
   .startbox .badge { font-size: 11.5px; margin-left: 2px; }
@@ -331,9 +335,21 @@
         <div class="sub" id="optIntro">Steepest ascent with the surrogate's own gradient. At each step the 5 models are
           differentiated, as an adjoint solver would be, to get how L/D changes with camber, camber position and thickness
           (the mesh morphed with the wall); the optimiser steps that way and halves the step when the new design is not
-          better, or the trust check flags it. It starts from the section in the Designer tab, and keeps only designs that
-          pass every check.</div></details>
+          better. It climbs first through designs that pass every check, which gives the <b>best trusted</b> design, then
+          goes on past them, never outside the training ranges: a flagged design is not thrown away, it is a design to
+          verify in CFD, and the best one that beats the trusted design is reported as the <b>best flagged</b>.
+          <b>Local</b> climbs from the section in the Designer tab, to the nearest optimum. <b>Global</b> first samples
+          sections spread over the whole range (a scrambled Sobol sequence), then climbs from the best few that lie in
+          different regions, and keeps the best: the standard multi-start strategy. No search can prove nothing better
+          exists; climbs from different starts that end at the same design are the evidence.</div></details>
         <div id="optStart" class="startbox"></div>
+        <div class="row" style="margin-top:10px">
+          <label for="optMode">Search</label>
+          <select id="optMode" title="Local: from the Designer tab's section. Global: over the whole range, from several starts">
+            <option value="local">local, from the Designer tab's section</option>
+            <option value="global">global, over the whole range</option>
+          </select>
+        </div>
         <div class="row" style="margin-top:10px">
           Budget <input id="budget" type="number" min="5" max="200" step="5" value="30" style="width:64px"> new designs
           <span class="sub" id="eta"></span>
@@ -345,6 +361,7 @@
         </div>
         <div class="progress"><div id="bar"></div></div>
         <div class="sub" id="optMsg"></div>
+        <div id="optAnswers" class="answers"></div>
         <div id="optPath" class="pathlist flaglist optlist"></div>
         <h3>Best designs at these conditions</h3>
         <div class="sub" id="optListNote"></div>
@@ -404,8 +421,6 @@
         <select id="dsMode" title="CFD runs to show beside the designs">
           <option value="near">training and validation, nearby</option>
           <option value="trval">training and validation, any conditions</option>
-          <option value="study">separation study</option>
-          <option value="all">all</option>
           <option value="none">none</option>
           <option value="custom" hidden>custom</option>
         </select>
@@ -413,12 +428,10 @@
           <div class="dspanel">
             <label><input type="checkbox" id="dsTrain" checked> training</label>
             <label><input type="checkbox" id="dsVal" checked> validation</label>
-            <label title="Cached CFD runs this model did not use: the targeted runs of the separation study, and the outlier"><input type="checkbox" id="dsOther"> others</label>
             <label><input type="checkbox" id="dsAll"> any conditions</label>
             <span class="near">or within ± <input id="dsDa" type="number" value="2" step="0.5" min="0">° and ±
               <input id="dsDre" type="number" value="1" step="0.25" min="0"> million of these conditions</span>
-            <span class="sub">The separation study: the targeted CFD runs at about −4°, where the flow separates on the
-              lower surface. Test cases are never shown.</span>
+            <span class="sub">Test cases are never shown.</span>
           </div>
         </details>
         <div class="zoomctl" title="Drag a box on the plot to zoom into it; ⌘ or Ctrl + scroll, or pinch, to zoom around the pointer; shift + drag to move; double-click to fit everything">
@@ -471,7 +484,7 @@
         correlation of only 0.38, against 0.997 for the force output: pressure drag is the small remainder of large
         pressure forces that nearly cancel, and friction needs the velocity gradient at the wall, so small field errors
         become large drag errors. Lift suffers less, being the large part of the pressure integral. The curve is here for
-        insight, and it feeds the leading-edge separation check.</div>
+        insight.</div>
     </div>
 
     <div class="pane" id="pane-sobol" hidden>
@@ -574,8 +587,8 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=d58006e31b"></script>
-<script src="static.js?v=d58006e31b"></script>
+<script src="gnn.js?v=fc5ddc5a61"></script>
+<script src="static.js?v=fc5ddc5a61"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -683,7 +696,7 @@ function renderPreview() {
   const aoa = S ? S.settings.aoa : 0, sx = 300, x0 = 40, y0 = 62;
   const pts = naca(m, p, t).map(([x, y]) => `${(x0 + x * sx).toFixed(1)},${(y0 - y * sx).toFixed(1)}`).join(' ');
   svg.append(el('line', { x1: x0, y1: y0, x2: x0 + sx, y2: y0, stroke: '#e3e2dc', 'stroke-dasharray': '3 3' }));
-  svg.append(el('polygon', { points: pts, fill: '#dbe7fb', stroke: '#2a6fdb', 'stroke-width': 1.3 }));
+  svg.append(el('polygon', { points: pts, fill: '#000', stroke: '#000', 'stroke-width': 0.6, 'stroke-linejoin': 'round' }));
   const a = aoa * Math.PI / 180, L = 26, ax = 8, ay = y0 + Math.tan(a) * 4;
   svg.append(el('line', { x1: ax, y1: ay + L * Math.sin(a), x2: ax + L * Math.cos(a), y2: ay, stroke: '#6b6a65', 'stroke-width': 1.3, 'marker-end': 'url(#arr)' }));
   const defs = el('defs'); const mk = el('marker', { id: 'arr', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
@@ -741,12 +754,13 @@ function renderResult() {
   if (openDetails) box.querySelector('details').open = true;
   wireCfdBox(d);
 }
-// ---------------------------------------------------------------- the three trust checks, shown separately
+// ---------------------------------------------------------------- the trust checks, shown separately
 const CHECKS = {
   range: { badge: 'out of range', title: 'Training ranges', cls: 'rangeb' },
   disagreement: { badge: 'models disagree', title: 'Model agreement', cls: 'flag' },
-  separation: { badge: 'LE separation', title: 'Leading-edge separation', cls: 'flag' },
+  separation: { badge: 'LE separation', title: 'Leading-edge separation', cls: 'flag' },   // retired: kept to show older records
 };
+const ACTIVE_CHECKS = ['range', 'disagreement'];   // the leading-edge (Stratford) check no longer flags designs
 function trustBadges(d) {
   if (d.error) return '';
   if (d.flag && !d.flags)       // saved before the checks were split; updated once the calibration has run
@@ -774,8 +788,6 @@ function checkList(d) {
     row('range', !f.range, f.range ? f.range.replace(/^outside the training ranges: /, 'outside: ') : 'inside AirfRANS\'s ranges') +
     row('disagreement', ready && d.disagreement != null ? !f.disagreement : null,
       ready && d.disagreement != null ? `${near(d.disagreement, c.threshold)}× the usual spread${d.disagreement_on ? `, on ${d.disagreement_on}` : ''} (flag above ${c.threshold})` : notYet) +
-    row('separation', ready ? !f.separation : null,
-      ready ? `Stratford risk ${near(d.le_risk, c.physics_threshold)}, ${d.le_risk_side} surface (flag at ${c.physics_threshold})` : notYet) +
     `</div>`;
 }
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -786,6 +798,11 @@ function nice(span, n = 5) {
   return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag;
 }
 function here(d) { return S && d.re === S.settings.re && d.aoa === S.settings.aoa; }
+function bestFlaggedRun() {     // the last optimiser run's best flagged design, if it is at these conditions
+  const o = S.optimiser;
+  return o.best_flagged_id == null ? null
+    : S.designs.find(d => d.id === o.best_flagged_id && here(d) && !d.error && d.flag && d.ld != null) || null;
+}
 function bestHere() {
   const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null && d.source !== 'grid');
   return ok.length ? ok.reduce((a, b) => (b.ld > a.ld ? b : a)) : null;
@@ -935,7 +952,8 @@ function renderPlot() {
   for (let i = 1; i < path.length; i++) {
     const a = path[i - 1], b = path[i], ax = X(a.cd_counts), ay = Y(a.cl), bx = X(b.cd_counts), by = Y(b.cl);
     const len = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / (len || 1), uy = (by - ay) / (len || 1);
-    const ra = radius(a) + 2.5, rb = radius(b) + 2.5, esc = i === 1 && S.optimiser.escape;
+    const exStep = S.optimiser.explore_at != null && i >= S.optimiser.explore_at;   // past the trusted designs
+    const ra = radius(a) + 2.5, rb = radius(b) + 2.5, esc = (i === 1 && S.optimiser.escape) || exStep;
     if (len > ra + rb + 4)
       svg.append(el('line', { x1: ax + ux * ra, y1: ay + uy * ra, x2: bx - ux * rb, y2: by - uy * rb, stroke: '#2a6fdb',
         'stroke-width': 1.6, 'stroke-dasharray': esc ? '5 4' : null, 'marker-end': 'url(#ldArrow)', 'pointer-events': 'none' }));
@@ -947,7 +965,8 @@ function renderPlot() {
     const off = offs.find(o => !busy(mx - uy * o, my + ux * o)) ?? offs[0];
     const lx = mx - uy * off, ly = my + ux * off;
     stepMarks.push([lx, ly, i, esc, `Step ${i}: ${a.naca} → ${b.naca}, L/D ${a.ld.toFixed(1)} → ${b.ld.toFixed(1)}` +
-      (esc ? ` (from a flagged start to ${esc === 'best' ? 'the best trusted design' : 'the nearest design passing every check'})` : '')]);
+      (exStep ? ' (past the trusted designs: a candidate to verify in CFD)'
+        : esc ? ` (from a flagged start to ${esc === 'best' ? 'the best trusted design' : 'the nearest design passing every check'})` : '')]);
   }
   // points
   const tip = $('#tip');
@@ -1000,20 +1019,26 @@ function renderPlot() {
     hit.addEventListener('click', () => select(d.id));
     svg.append(hit);
   }
-  if (best && best.cl > 0) {
-    // to the right of the point if it fits, else to the left, else centred above it, always inside the plot
-    // ... and clear of the optimiser's step numbers: above, then below the point
-    const txt = `${W < 560 ? 'Best' : 'Best trusted'}: ${best.naca}, L/D ${best.ld.toFixed(1)}`, w = txt.length * 7.4;
-    const bx = X(best.cd_counts), by = Y(best.cl);
+  // labels: to the right of the point if it fits, else to the left, else centred above it, always inside the plot,
+  // clear of the optimiser's step numbers and of each other: above, then below the point
+  const placed = [];
+  const labelAt = (d, txt, fill) => {
+    const w = txt.length * 7.4, bx = X(d.cd_counts), by = Y(d.cl);
     const spots = [[bx + 14, by - 14, 'start'], [bx - 14, by - 14, 'end'], [bx + 14, by + 24, 'start'], [bx - 14, by + 24, 'end'],
       [Math.min(Math.max(bx, L + w / 2), L + pw - w / 2), by - 18, 'middle'], [Math.min(Math.max(bx, L + w / 2), L + pw - w / 2), by + 28, 'middle']];
     const left = ([x, , a]) => (a === 'start' ? x : a === 'end' ? x - w : x - w / 2);
     const fits = sp => left(sp) >= L && left(sp) + w <= L + pw && sp[1] - 13 >= T && sp[1] + 3 <= T + ph;
-    const clear = sp => !stepMarks.some(([mx, my]) => mx > left(sp) - 9 && mx < left(sp) + w + 9 && my > sp[1] - 22 && my < sp[1] + 12);
-    let [x, y, anchor] = spots.find(sp => fits(sp) && clear(sp)) || spots.find(fits) || spots[4];
+    const clear = sp => !stepMarks.some(([mx, my]) => mx > left(sp) - 9 && mx < left(sp) + w + 9 && my > sp[1] - 22 && my < sp[1] + 12)
+      && !placed.some(([x0, y0, x1, y1]) => left(sp) < x1 && left(sp) + w > x0 && sp[1] - 14 < y1 && sp[1] + 4 > y0);
+    const [x, y, anchor] = spots.find(sp => fits(sp) && clear(sp)) || spots.find(fits) || spots[4];
+    placed.push([left([x, y, anchor]), y - 14, left([x, y, anchor]) + w, y + 4]);
     svg.append(el('text', { x, y, 'text-anchor': anchor, 'font-size': 13,
-      'font-weight': 650, fill: '#2a6fdb', stroke: '#ffffff', 'stroke-width': 4, 'paint-order': 'stroke' }, txt));
-  }
+      'font-weight': 650, fill, stroke: '#ffffff', 'stroke-width': 4, 'paint-order': 'stroke' }, txt));
+  };
+  if (best && best.cl > 0) labelAt(best, `${W < 560 ? 'Best' : 'Best trusted'}: ${best.naca}, L/D ${best.ld.toFixed(1)}`, '#2a6fdb');
+  const bfl = bestFlaggedRun();
+  if (bfl && bfl.cl > 0 && (!best || bfl.ld > best.ld))
+    labelAt(bfl, `${W < 560 ? 'Flagged' : 'Best flagged, to verify'}: ${bfl.naca}, L/D ${bfl.ld.toFixed(1)}`, '#c2413b');
   // the optimiser's step numbers, over everything
   for (const [lx, ly, i, esc, what] of stepMarks) {
     const gS = el('g', { cursor: 'default' });
@@ -1124,7 +1149,7 @@ $('#zFit').onclick = () => setView(null);
 const COLS = [
   ['id', '#'], ['naca', 'Design', 'l'], ['m', 'Camber %'], ['p', 'Position'], ['t', 'Thickness %'],
   ['re', 'Re (million)'], ['aoa', 'α (°)'], ['cl', 'Cl'], ['cd_counts', 'Cd (counts)'], ['ld', 'L/D'],
-  ['disagreement', 'Disagreement'], ['le_risk', 'Sep. risk'], ['flag', 'Trust', 'l'], ['cfd_v', 'CFD check', 'l'], ['source', 'Source', 'l'], ['seconds', 'Time (s)']];
+  ['disagreement', 'Disagreement'], ['flag', 'Trust', 'l'], ['cfd_v', 'CFD check', 'l'], ['source', 'Source', 'l'], ['seconds', 'Time (s)']];
 function renderTable() {
   const best = bestHere();
   let rows = S.designs.filter(d => (!$('#onlyHere').checked || here(d)) && (d.source !== 'grid' || d.id === selectedId));
@@ -1421,7 +1446,7 @@ async function loadDataset() {
 }
 function dsVisible() {
   const da = +$('#dsDa').value, dre = +$('#dsDre').value * 1e6, all = $('#dsAll').checked;
-  const show = { train: $('#dsTrain').checked, val: $('#dsVal').checked, other: $('#dsOther').checked };
+  const show = { train: $('#dsTrain').checked, val: $('#dsVal').checked, other: false };   // runs this model did not use: not shown
   const checked = new Set(S.designs.map(d => cfdOf(d).case).filter(Boolean));   // drawn as the design's CFD cross
   return DS.filter(c => show[roleGroup(c.role)] && !checked.has(c.name) &&
     (all || (Math.abs(c.aoa - S.settings.aoa) <= da + 1e-9 && Math.abs(c.re - S.settings.re) <= dre + 1)));
@@ -1444,12 +1469,12 @@ function legendHtml(items) {
     return `<span class="lg">${svg.outerHTML}${label}</span>`;
   }).join('');
 }
-['dsTrain', 'dsVal', 'dsOther', 'dsAll', 'dsDa', 'dsDre'].forEach(id => $('#' + id).addEventListener('input', () => S && renderPlot()));
-const DS_MODES = { near: [1, 1, 0, 0], trval: [1, 1, 0, 1], study: [0, 0, 1, 1], all: [1, 1, 1, 1], none: [0, 0, 0, 0] };
-const DS_BOXES = ['dsTrain', 'dsVal', 'dsOther', 'dsAll'];
+['dsTrain', 'dsVal', 'dsAll', 'dsDa', 'dsDre'].forEach(id => $('#' + id).addEventListener('input', () => S && renderPlot()));
+const DS_MODES = { near: [1, 1, 0], trval: [1, 1, 1], none: [0, 0, 0] };
+const DS_BOXES = ['dsTrain', 'dsVal', 'dsAll'];
 function syncDsMode() {
   const now = DS_BOXES.map(id => +$('#' + id).checked);
-  const hit = Object.entries(DS_MODES).find(([k, v]) => v.every((x, i) => x === now[i] || (i === 3 && k === 'none')));
+  const hit = Object.entries(DS_MODES).find(([k, v]) => v.every((x, i) => x === now[i] || (i === 2 && k === 'none')));
   $('#dsMode').value = hit ? hit[0] : 'custom';
   $('#dsMode option[value=custom]').hidden = !!hit;
 }
@@ -1488,8 +1513,7 @@ function cpOptions() {
   const byAoa = r => DS.filter(c => roleGroup(c.role) === r).sort((a, b) => a.aoa - b.aoa);
   const html = (des.length ? '<optgroup label="Your designs">' + des.map(d =>
       `<option value="d:${d.id}"${cur === 'd:' + d.id ? ' selected' : ''}>#${d.id} ${d.naca}, Re ${(d.re / 1e6).toFixed(2)} M, α ${d.aoa}°</option>`).join('') + '</optgroup>' : '')
-    + grp('Validation CFD runs', byAoa('val')) + grp('Training CFD runs', byAoa('train'))
-    + grp('Separation study: targeted CFD runs', DS.filter(c => roleOf(c) === 'targeted').sort((a, b) => a.cd - b.cd));
+    + grp('Validation CFD runs', byAoa('val')) + grp('Training CFD runs', byAoa('train'));
   if (sel.dataset.html !== html) { sel.innerHTML = html; sel.dataset.html = html; }
 }
 $('#cpSel').onchange = () => {
@@ -1569,7 +1593,6 @@ async function renderCp() {
     if (flowText(c)) sub += ` · CFD flow: ${flowText(c)}`;
     $('#cpSub').textContent = sub;
     if (c.role === 'train' || c.role === 'extra') $('#cpFlag').innerHTML = '<span class="sub">Training CFD run: the model was trained on this case, so agreement here is expected; validation cases are the fair test.</span>';
-    if (roleOf(c) === 'targeted') $('#cpFlag').innerHTML = '<span class="sub">Separation study: the model was not trained on this run, and its training data held no case that separates on the lower surface (the one such case was excluded). Compare its prediction with the CFD.</span>';
     drawCp([...(det.pred ? [{ label: `Surrogate, mean of ${n || 'the'} models`, color: '#2a6fdb', s: det.pred, band: true }] : []),
             { label: 'CFD', color: '#1c1c1a', s: det.cfd }]);
     cpShown = t.key;
@@ -1685,7 +1708,6 @@ async function browserRun() {
     const same = dCl < 5e-4 && dCd < 0.05 && res.flags.join() === (rec.flags || []).join();
     const row = (k, a, b) => `<tr><td class="l">${k}</td><td>${a}</td><td>${b}</td></tr>`;
     const dis = r => (r == null ? '–' : `${r.toFixed(1)}× usual`);
-    const sep = d => (d.le_risk == null ? '–' : `${(+d.le_risk).toFixed(2)}, ${d.le_risk_side}`);
     const trust = d => (d.flag ? `flagged: ${(d.flags || []).map(f => ({ disagreement: 'models disagree', separation: 'separation', range: 'out of range' }[f] || f)).join(', ')}` : 'trusted');
     box.innerHTML = `<b>${escapeHtml(rec.naca)}: the 5 models ran in your browser</b>
       <div class="sub">${res.seconds.toFixed(1)} s on ${res.workers} thread${res.workers === 1 ? '' : 's'}${res.cached ? ', earlier in this visit' : ''}:
@@ -1695,7 +1717,6 @@ async function browserRun() {
         ${row('Cd, counts', (1e4 * res.cd).toFixed(2), (1e4 * rec.cd).toFixed(2))}
         ${row('L/D', res.ld.toFixed(1), rec.ld.toFixed(1))}
         ${row('Models disagree', dis(res.disagreement), dis(rec.disagreement))}
-        ${row('Separation risk (Stratford)', sep(res), sep(rec))}
         ${row('Trust check', trust(res), trust(rec))}
         ${row('Lowest Cp', res.cp_min.toFixed(2), rec.cp_min != null ? rec.cp_min.toFixed(2) : '–')}</table>
       <div class="${same ? 'match' : 'nomatch'}" style="margin-top:6px">${same
@@ -1755,9 +1776,7 @@ function staticSetup() {
       `${g.train_near[String(g.aoas[0])]} of them within 2° and 0.5 million of this point` : '') +
     `: where the flow changes character it is less sure, the trust check flags those sections, and the CFD checks tab shows which flags were right.`
       : g.aoas.some(a => a >= 12) ? 'At 12° and 15° the flow starts to separate at the trailing edge.' : '') +
-    ` <b>Separation study</b> in the CFD-runs menu of the lift-against-drag plot brings up the
-    targeted CFD runs at about −4°, where the flow separates on the lower surface and some runs never settle: a regime this model
-    was not trained on.</p>${connText}</details>`;
+    `</p>${connText}</details>`;
   $('main').append(note);       // at the bottom: the page opens on the designer itself
   if (live) {
     $('#browserRun').hidden = false;
@@ -1807,7 +1826,6 @@ function ldLegend(pts, dsPts, gridPts = []) {
   if (roles.has('train') || roles.has('extra')) items.push(['square', ROLE.train.fill, ROLE.train.stroke, 'CFD run, training']);
   if (roles.has('val')) items.push(['diamond', ROLE.val.fill, ROLE.val.stroke, 'CFD run, validation']);
   const kinds = new Set(dsPts.map(roleOf));
-  if (kinds.has('targeted')) items.push(['triangle', ROLE.targeted.fill, ROLE.targeted.stroke, 'CFD run, separation study (not used by this model)']);
   if (kinds.has('other') || kinds.has('excluded')) items.push(['square', '#ffffff', '#8f8d87', 'CFD run, not used by this model']);
   $('#ldLegend').innerHTML = legendHtml(items);
 }
@@ -2058,16 +2076,15 @@ function renderCfd() {
   let html = `<table class="mini grid2"><tr><th></th><th>Surrogate wrong, or CFD separates at the leading edge</th><th>Surrogate right</th></tr>
     <tr><td class="l"><b>Flagged</b></td>${cell('warranted')}${cell('false alarm')}</tr>
     <tr><td class="l"><b>Trusted</b></td>${cell('missed')}${cell('confirmed')}</tr></table>`;
-  const per = Object.keys(CHECKS).map(k => {
+  const per = ACTIVE_CHECKS.map(k => {
     const cnt = v => done.filter(d => d.cfd.checks && d.cfd.checks[k] === v).length;
     const w = cnt('warranted'), f = cnt('false alarm');
     return `<tr><td class="l">${CHECKS[k].badge}</td><td>${w + f}</td><td>${w}</td><td>${f}</td><td>${k === 'range' ? '–' : cnt('missed')}</td></tr>`;
   }).join('');
   html += `<table class="mini" style="margin-top:12px"><tr><th class="l">Check</th><th>Fired, then checked</th><th>Warranted</th>
     <th>False alarms</th><th>Missed</th></tr>${per}</table>
-    <div class="sub" style="margin-top:6px">"Models disagree" and "out of range" are warranted when the surrogate was wrong;
-    "LE separation" when the CFD's wall shear stress runs backwards over more than 5% of the chord, starting before 30% chord.
-    Missed: the check did not fire, but the surrogate was wrong (models disagree) or the CFD separates there (LE separation).</div>`;
+    <div class="sub" style="margin-top:6px">"Models disagree" and "out of range" are warranted when the surrogate was wrong.
+    Missed: the check did not fire, but the surrogate was wrong.</div>`;
   setHTML($('#cfdTables'), html);
   renderFlagged();
   // queue
@@ -2429,6 +2446,21 @@ function renderOptStart() {
       `optimum, every run starts there and stops at once. Quit the designer (top right) and start it again.</div>`);
     return;
   }
+  if ($('#optMode').value === 'global' && !(o.running && o.mode !== 'global')) {
+    const gs = S.global_search || { samples: 16, starts: 3, min_budget: 24 }, ob = S.opt_bounds;
+    box.className = 'startbox';
+    setHTML(box, window.STATIC
+      ? `<div><b>Global search over the precomputed grid</b></div><div class="sub">Every section of the grid at this angle, ` +
+        `read from the saved answers: an exhaustive search of the grid, so its best is exact at the grid's spacing. ` +
+        `It ignores the section in the Designer tab.</div>`
+      : `<div><b>Global search over the whole range</b></div><div class="sub">${gs.samples} sections spread over camber ` +
+        `${ob.m[0]}–${ob.m[1]}%, position ${ob.p[0]}–${ob.p[1]} and thickness ${ob.t[0]}–${ob.t[1]}% (a scrambled Sobol sequence), ` +
+        `a climb from each of the ${gs.starts} best that pass every check and lie in different regions, then past the trusted ` +
+        `designs. It ignores the section in the Designer tab. It needs a budget of at least ${gs.min_budget} new designs; 60 ` +
+        `lets each climb converge. A new section takes about 20 s, so a first run takes about 20 minutes; the samples are the ` +
+        `same every run, so later runs reuse them.</div>`);
+    return;
+  }
   const r = S.re_range, a = S.aoa_range;
   const condOut = !window.STATIC && !(S.settings.re >= r[0] && S.settings.re <= r[1] && S.settings.aoa >= a[0] && S.settings.aoa <= a[1]);
   let st, name;
@@ -2465,10 +2497,10 @@ function renderOptStart() {
   } else if (d.flag) {
     flagged = true;
     bits.push(`<div class="warn">⚠ ${escapeHtml(name)} does not pass every check: ${escapeHtml(flagWords(d))}. ` +
-      `Its L/D (${d.ld != null ? d.ld.toFixed(1) : '–'}) cannot be trusted, so the optimiser will not keep it: ` +
-      (running ? 'it moved first to the nearest design that passes every check, and gives the best design that passes them all.'
-        : 'it moves first to the nearest design along the gradient that passes every check, climbs from there, and gives ' +
-          'the best design that passes them all.') + '</div>');
+      `Its L/D (${d.ld != null ? d.ld.toFixed(1) : '–'}) cannot be trusted, so the climb starts elsewhere: ` +
+      (running ? 'it moved first to the nearest design that passes every check, and climbed from there.'
+        : 'it moves first to the nearest design along the gradient that passes every check and climbs from there; flagged ' +
+          'designs it finds on the way are reported as candidates for a CFD check.') + '</div>');
     if (!running && best && best.id !== d.id)
       bits.push(`<button id="optUseBest">Start from the best trusted instead: ${escapeHtml(best.naca)}, L/D ${best.ld.toFixed(1)}</button>`);
   } else {
@@ -2478,6 +2510,28 @@ function renderOptStart() {
   setHTML(box, bits.join(''));
   const ub = $('#optUseBest');
   if (ub) ub.onclick = () => { const b = bestHere(); if (b) select(b.id); };
+}
+// the last run's two answers: the best trusted design, and the best flagged one that beats it (to verify in CFD)
+function renderOptAnswers() {
+  const box = $('#optAnswers');
+  if (!box || !S) return;
+  const o = S.optimiser, find = id => (id == null ? null : S.designs.find(d => d.id === id && here(d) && !d.error && d.ld != null) || null);
+  const bt = find(o.best_id), bf = find(o.best_flagged_id);
+  if (o.running || (!bt && !bf)) { setHTML(box, ''); return; }
+  const line = (d, cls, ico, what, extra) => `<div class="ans ${cls}" data-id="${d.id}" title="Click to select #${d.id} ${escapeHtml(d.naca)}">` +
+    `<span class="ico">${ico}</span><span><b>${what}</b>: ${escapeHtml(d.naca)}, L/D ${d.ld.toFixed(1)}${extra}</span></div>`;
+  const cfdLd = d => (cfdOf(d).state === 'done' && d.cfd.ref_cd ? ` · CFD ${(d.cfd.ref_cl / d.cfd.ref_cd).toFixed(1)}` : '');
+  let html = '';
+  if (bt) html += line(bt, 'ok', '✓', 'Best trusted', cfdLd(bt));
+  if (bf) html += line(bf, 'bad', '⚠', 'Best flagged, worth a CFD check',
+    (bt ? ` (${bf.ld >= bt.ld ? '+' : '−'}${Math.abs(bf.ld - bt.ld).toFixed(1)} on the trusted one)` : '') + cfdLd(bf) +
+    `<br><span class="sub">${escapeHtml(flagWords(bf))}. Select it to check it in CFD: the CFD settles which is better.</span>`);
+  else if (bt) html += '<div class="ans none"><span class="ico">–</span><span class="sub">No flagged design the run scored beats the trusted one.</span></div>';
+  if ((o.starts || []).length > 1)
+    html += `<div class="sub" style="margin-top:6px">${o.mode === 'global' && window.STATIC ? 'The best local maxima on the grid' : 'Its climbs'}: ` +
+      o.starts.map(r => `${r.start ? escapeHtml(r.start) + ' → ' : ''}${escapeHtml(r.naca)} (L/D ${(+r.ld).toFixed(1)})`).join('; ') + '</div>';
+  setHTML(box, html);
+  box.querySelectorAll('.ans[data-id]').forEach(e => { e.onclick = () => select(+e.dataset.id); });
 }
 // the run's path: the start, then each design it moved to, in order (the plot's numbered arrows)
 function optPathDesigns() {
@@ -2489,19 +2543,21 @@ function optPathDesigns() {
 function renderOptPath() {
   const box = $('#optPath');
   if (!box || !S) return;
-  const ds = optPathDesigns(), esc = S.optimiser.escape;
+  const ds = optPathDesigns(), esc = S.optimiser.escape, ex = S.optimiser.explore_at;
   if (ds.length < 2) { setHTML(box, ''); return; }
+  const exStep = i => ex != null && i >= ex;
   const rows = ds.map((d, i) => `<tr data-id="${d.id}" class="${d.id === selectedId ? 'sel' : ''}">
-      <td>${i === 0 ? '<span class="sub">start</span>' : `<span class="stepno${i === 1 && esc ? ' esc' : ''}">${i}</span>`}</td>
+      <td>${i === 0 ? '<span class="sub">start</span>' : `<span class="stepno${(i === 1 && esc) || exStep(i) ? ' esc' : ''}">${i}</span>`}</td>
       <td class="l nm">${escapeHtml(d.naca)}</td><td>${d.ld.toFixed(1)}</td>
       <td>${d.flag ? `<span class="trustmark bad" title="${escapeHtml(flagWords(d))}">⚠</span>` : '<span class="trustmark ok" title="passes every check">✓</span>'}</td></tr>`).join('');
   setHTML(box, `<div class="sub" style="margin:8px 0 2px">The path, step by step (the numbered arrows on the lift/drag plot)` +
     (esc ? `; step 1, dashed, leaves a flagged start for ${esc === 'best' ? 'the best trusted design' : 'the nearest design that passes every check'}` : '') +
+    (ex != null && ds.length > ex ? `; from step ${ex} on, dashed, the climb goes past the trusted designs` : '') +
     `:</div><table class="mini wide"><tr><th class="nosort">Step</th><th class="l nosort">Design</th><th class="nosort">L/D</th>` +
     `<th class="nosort" title="✓ passes every check; ⚠ flagged">Trust</th></tr>${rows}</table>`);
   box.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => select(+tr.dataset.id));
 }
-function renderLeft() { renderOptList(); renderOptStart(); renderOptPath(); renderSweepTab(); renderAddSweep(); }
+function renderLeft() { renderOptList(); renderOptStart(); renderOptPath(); renderOptAnswers(); renderSweepTab(); renderAddSweep(); }
 
 // the designer's button
 function renderAddSweep() {
@@ -2919,7 +2975,7 @@ function renderStatus() {
   renderCfdFoot();
   $('#evaluate').disabled = !b.ready || busy;
   const brBusy = window.STATIC && STATIC.browserBusy && STATIC.browserBusy();
-  $('#optimise').disabled = !b.ready || busy || brBusy || (b.kind === 'static' && !STATIC.canRunModel());
+  $('#optimise').disabled = !b.ready || busy || brBusy || (b.kind === 'static' && !STATIC.canRunModel() && $('#optMode').value !== 'global');
   $('#optBrowser').disabled = !b.ready || busy || brBusy;
   if (!$('#browserRun').hidden) $('#browserRun').disabled = !!(o.running || brBusy);
   $('#stop').disabled = !o.running;
@@ -2957,11 +3013,18 @@ $('#evaluate').onclick = async () => {
   try { await api('/api/evaluate', params()); pendingSelect = params(); } catch (e) { say(e.message); }
 };
 let pendingSelect = null;
+$('#optMode').onchange = () => {
+  const g = $('#optMode').value === 'global', b = $('#budget');
+  if (g && +b.value < 60) b.value = 60;
+  if (!g && +b.value === 60) b.value = 30;
+  $('#optBrowser').style.display = g ? 'none' : '';
+  if (S) { renderOptStart(); renderStatus(); }
+};
 $('#optimise').onclick = async () => {
-  try { await api('/api/optimise', { budget: +$('#budget').value, start: params() }); } catch (e) { say(e.message); }
+  try { await api('/api/optimise', { budget: +$('#budget').value, start: params(), mode: $('#optMode').value }); } catch (e) { say(e.message); }
 };
 $('#optBrowser').onclick = async () => {
-  try { await api('/api/optimise', { budget: +$('#budget').value, live: true, start: params() }); } catch (e) { say(e.message); }
+  try { await api('/api/optimise', { budget: +$('#budget').value, live: true, start: params(), mode: 'local' }); } catch (e) { say(e.message); }
 };
 $('#stop').onclick = () => api('/api/stop', {}).catch(e => say(e.message));
 $('#dismiss').onclick = () => api('/api/dismiss', {}).catch(() => {});
