@@ -286,7 +286,7 @@
     <button id="applyCond">Apply</button>
   </div>
   <span id="modelChip" class="chip">Model: starting</span>
-  <span id="trustChip" class="chip">Trust check: pending</span>
+  <span id="trustChip" class="chip bad" style="display:none">Trust check: off</span>
   <div class="spacer"></div>
   <button id="quit" title="Stop the designer">Quit</button>
 </header>
@@ -2904,9 +2904,9 @@ function renderStatus() {
   chip.textContent = b.error ? 'Model: not available' : `Model: ${b.name}${b.detail ? ' (' + b.detail + ')' : ''}`;
   chip.className = 'chip ' + (b.error ? 'bad' : b.kind === 'mock' ? 'warn' : b.ready ? 'ok' : '');
   const tc = $('#trustChip');
-  tc.textContent = { pending: 'Trust check: waiting', running: 'Trust check: calibrating', done: 'Trust check: on', failed: 'Trust check: off' }[cal.state];
-  tc.title = cal.state === 'done' ? `Disagreement and Stratford flags, calibration from ${cal.source}` : '';
-  tc.className = 'chip ' + (cal.state === 'done' ? 'ok' : cal.state === 'failed' ? 'bad' : 'warn');
+  // shown only when the trust check could not be calibrated: then no design is flagged
+  tc.style.display = cal.state === 'failed' ? '' : 'none';
+  tc.title = cal.state === 'failed' ? 'The trust check could not be calibrated, so no design is flagged' : '';
   const bb = $('#backendBanner');
   if (b.error) { bb.style.display = 'block'; bb.textContent = `The surrogate could not start: ${b.error}\n\nTo try the app without it: python3 designer.py --mock`; }
   else bb.style.display = 'none';
