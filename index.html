@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.15">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.16">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -241,6 +241,9 @@
   .optlist { max-height: 300px; }
   .optlist table.mini th, .optlist table.mini td { padding: 3px 5px; }
   .optlist td.l .badge { white-space: nowrap; }
+  #optHiddenNote { display: none; margin-top: 8px; }
+  #lpane-opt.runhidden #optHiddenNote { display: block; }
+  #lpane-opt.runhidden #optProgress, #lpane-opt.runhidden #optMsg, #lpane-opt.runhidden #optAnswers, #lpane-opt.runhidden #optPath { display: none; }
   .cfdwhy { display: block; margin-top: 3px; font-size: 11.5px; line-height: 1.3; color: var(--muted); white-space: normal; min-width: 215px; max-width: 260px; }
   .optlist .optmark { color: #2a6fdb; font-size: 11px; cursor: help; }
   .optlist .optmark.sw { color: var(--muted); }
@@ -377,7 +380,8 @@
           <button id="stop">Stop</button>
           <button id="optRunToggle" hidden title="Show or hide the optimiser's designs and the last run's path, climbs and seeds on the lift/drag plot (also under Filter)">Hide the last run</button>
         </div>
-        <div class="progress"><div id="bar"></div></div>
+        <div class="progress" id="optProgress"><div id="bar"></div></div>
+        <div class="sub" id="optHiddenNote">The last run is hidden, here and on the plot: <b>Show the last run</b> brings it back.</div>
         <div class="sub" id="optMsg"></div>
         <div id="optAnswers" class="answers"></div>
         <div id="optPath" class="pathlist flaglist optlist"></div>
@@ -849,6 +853,12 @@ function bestFlaggedRun() {     // the last optimiser run's best flagged design,
 // trust check's evidence (CFD checks tab, table; on the plot with Show CFD checks), never the best design here or in
 // the optimiser's list, which hold only what the web version computes.
 const fromDesktop = d => !!(window.STATIC && d._src && d._src.kind === 'example');
+// the best trusted design the plot shows: with the optimiser's runs hidden, the best of the designs still shown
+function bestShown() {
+  if (runsShown()) return bestHere();
+  const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null && d.source !== 'grid' && !fromDesktop(d) && d.source !== 'optimiser');
+  return ok.length ? ok.reduce((a, b) => (b.ld > a.ld ? b : a)) : null;
+}
 function bestHere() {
   const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null && d.source !== 'grid' && !fromDesktop(d));
   return ok.length ? ok.reduce((a, b) => (b.ld > a.ld ? b : a)) : null;
@@ -961,7 +971,7 @@ function renderPlot() {
   svg = el('g', { 'clip-path': 'url(#ldClip)' });
   outer.append(svg);
   // lines of constant L/D (Cl = L/D × Cd), clipped to the plot
-  const best = bestHere();
+  const best = bestShown();
   const rayLabels = [];
   const ray = (ld, isBest) => {
     const k = ld / 1e4;                       // Cl per drag count
@@ -1686,7 +1696,7 @@ const NO_RUN = { seeds: [], climbs: [], groups: [], main: null };
 const shownRun = () => (runsShown() ? globalRun() : NO_RUN);             // the last global search, if shown
 const shownPath = () => (runsShown() ? optPathDesigns() : []);           // the optimiser's numbered path, if shown
 function plotKeep() {
-  const glob = shownRun(), best = bestHere(), ids = new Set([selectedId, best && best.id]);
+  const glob = shownRun(), best = bestShown(), ids = new Set([selectedId, best && best.id]);
   for (const d of shownPath()) ids.add(d.id);
   for (const sd of glob.seeds) ids.add(sd.id);
   for (const c of glob.climbs) for (const id of c.path_ids || []) ids.add(id);
@@ -2100,7 +2110,7 @@ function ldLegend(pts, dsPts, gridPts = []) {
   const items = [];
   if (gridPts.length) items.push(['circle', '#c9c7bf', '#a8a69f', window.STATIC ? 'precomputed designs (click to add)' : 'Sobol grid designs (click to add)']);
   const has = f => pts.some(f);
-  const best = bestHere();
+  const best = bestShown();
   if (has(d => !d.flag && d.source !== 'optimiser' && d.source !== 'sensitivity' && !(best && d.id === best.id))) items.push(['circle', '#8f8d87', '#6b6a65', 'yours']);
   if (has(d => !d.flag && d.source === 'optimiser' && !(best && d.id === best.id))) items.push(['circle', '#9cc0f0', '#2a6fdb', 'optimiser']);
   if (has(d => !d.flag && d.source === 'sensitivity')) items.push(['circle', '#e3e2dc', '#8f8d87', 'sensitivity runs (earlier)']);
@@ -3563,6 +3573,7 @@ function renderOptRunToggle() {
   if (!o) return;
   b.hidden = !(o.run > 0 || S.designs.some(d => d.source === 'optimiser'));
   b.textContent = runsShown() ? 'Hide the last run' : 'Show the last run';
+  $('#lpane-opt').classList.toggle('runhidden', !runsShown() && !o.running && !b.hidden);   // its summary goes with it
 }
 $('#optBrowser').onclick = async () => {
   try { await api('/api/optimise', { budget: +$('#budget').value, live: true, start: params(), mode: 'local' }); } catch (e) { say(e.message); }
