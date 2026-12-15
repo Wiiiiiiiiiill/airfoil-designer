@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.20">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.21">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -857,10 +857,12 @@ function bestFlaggedRun() {     // the last optimiser run's best flagged design,
 // trust check's evidence (CFD checks tab, table; on the plot with Show CFD checks), never the best design here or in
 // the optimiser's list, which hold only what the web version computes.
 const fromDesktop = d => !!(window.STATIC && d._src && d._src.kind === 'example');
-// the best trusted design the plot shows: with the optimiser's runs hidden, the best of the designs still shown
+// the best trusted design the plot shows: the best of this session's designs (as the Optimiser tab's list), and with
+// the optimiser's runs hidden, of those still shown
 function bestShown() {
-  if (runsShown()) return bestHere();
-  const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null && d.source !== 'grid' && !fromDesktop(d) && d.source !== 'optimiser');
+  const ses = sessionSet();
+  const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null && d.source !== 'grid' && !fromDesktop(d) &&
+    (!ses || ses.has(d.id)) && (runsShown() || d.source !== 'optimiser'));
   return ok.length ? ok.reduce((a, b) => (b.ld > a.ld ? b : a)) : null;
 }
 function bestHere() {
@@ -870,7 +872,11 @@ function bestHere() {
 // the global search's seeds, climbs and where they ended; main: the climb drawn as the numbered path (the one under
 // way, else the best one); the others are drawn thin
 const CLIMB_COLOR = '#5f84c4';
+// the optimiser's run is this session's (since the designer started; on the web, since the page opened): runs from
+// earlier sessions are neither drawn nor listed. A designer from before 1.21 says nothing, and then the run counts
+const runThisSession = () => S.session_run_from == null || S.optimiser.run > S.session_run_from;
 function globalRun() {
+  if (!runThisSession()) return { seeds: [], climbs: [], groups: [], main: null };
   const o = S.optimiser, on = o.mode === 'global' && (o.climbs || []).length;
   return on ? { seeds: o.seeds || [], climbs: o.climbs || [], groups: o.groups || [], main: o.running ? o.climb_now : o.win_climb }
     : { seeds: o.mode === 'global' ? o.seeds || [] : [], climbs: [], groups: [], main: null };
@@ -896,7 +902,9 @@ function renderPlot() {
   const W = canvasW(svg), H = plotH(W, W < 560 && upright() ? 1.08 : 0.684), L = 64, R = 24, T = 30, B = 56, pw = W - L - R, ph = H - T - B;
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const gridDot = d => d.source === 'grid' && d.id !== selectedId && cfdOf(d).state !== 'done';   // the Mac app's Sobol grid
-  const keep = plotKeep(), shown = S.designs.filter(d => here(d) && !d.error && !gridDot(d));
+  const keep = plotKeep(), runIds = runPlotIds();
+  const offRun = d => d.source === 'optimiser' && !runIds.has(d.id) && !keep.has(d.id);           // never on the plot
+  const shown = S.designs.filter(d => here(d) && !d.error && !gridDot(d) && !offRun(d));
   const pts = shown.filter(d => !plotHidden(d, keep)), nHid = shown.length - pts.length;
   const nChk = pts.filter(d => cfdOf(d).state === 'done' && cfdOf(d).ref_cl != null && !crossShown(d)).length;
   const dsPts = dsVisible();
@@ -1726,6 +1734,14 @@ const isYours = d => d.source !== 'optimiser' && d.source !== 'sensitivity' && !
 function plotKeep() {
   const glob = shownRun(), best = plotBest(), ids = new Set([selectedId, best && best.id]);
   for (const d of shownPath()) ids.add(d.id);
+  for (const sd of glob.seeds) ids.add(sd.id);
+  for (const c of glob.climbs) for (const id of c.path_ids || []) ids.add(id);
+  return ids;
+}
+// the optimiser's designs the plot draws: the current run's path and, for a global search, its seeds and climbs. The
+// run's other tries and earlier runs' designs stay in the designs table (a selected one is drawn too)
+function runPlotIds() {
+  const ids = new Set(optPathDesigns().map(d => d.id)), glob = globalRun();
   for (const sd of glob.seeds) ids.add(sd.id);
   for (const c of glob.climbs) for (const id of c.path_ids || []) ids.add(id);
   return ids;
@@ -2902,6 +2918,7 @@ function renderOptAnswers() {
 }
 // the run's path: the start, then each design it moved to, in order (the plot's numbered arrows)
 function optPathDesigns() {
+  if (!runThisSession()) return [];
   const o = S.optimiser, ids = o.path_ids && o.path_ids.length ? o.path_ids
     : S.designs.filter(d => d.accepted_run && d.accepted_run === o.run).sort((a, b) => a.id - b.id).map(d => d.id);
   const ds = ids.map(id => S.designs.find(d => d.id === id)).filter(d => d && here(d) && !d.error && d.ld != null);
@@ -3620,7 +3637,7 @@ function renderSampleNote() {
 function renderOptRunToggle() {
   const o = S && S.optimiser, b = $('#optRunToggle');
   if (!o) return;
-  b.hidden = !(o.run > 0 || S.designs.some(d => d.source === 'optimiser'));
+  b.hidden = !(runThisSession() && (o.run > 0 || S.designs.some(d => d.source === 'optimiser')));   // no run yet this session
   b.textContent = runsShown() ? 'Hide the last run' : 'Show the last run';
   $('#lpane-opt').classList.toggle('runhidden', !runsShown() && !o.running && !b.hidden);   // its summary goes with it
 }
