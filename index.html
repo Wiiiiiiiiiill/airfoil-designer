@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.7">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.8">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -85,6 +85,7 @@
   .progress { height: 6px; background: var(--grid); border-radius: 3px; overflow: hidden; margin: 10px 0 6px; }
   .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
   .plotwrap { position: relative; }
+  #plot { touch-action: pan-x pan-y; }   /* the page's pinch-zoom stays off the plot, which zooms itself (two fingers) */
   .plotcard { align-self: start; }
   #plotTitle { text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--ink); }
   svg text { font-family: inherit; }
@@ -825,7 +826,7 @@ function bestHere() {
 }
 // the global search's seeds, climbs and where they ended; main: the climb drawn as the numbered path (the one under
 // way, else the best one); the others are drawn thin
-const CLIMB_COLOR = '#8fa9cf';
+const CLIMB_COLOR = '#5f84c4';
 function globalRun() {
   const o = S.optimiser, on = o.mode === 'global' && (o.climbs || []).length;
   return on ? { seeds: o.seeds || [], climbs: o.climbs || [], groups: o.groups || [], main: o.running ? o.climb_now : o.win_climb }
@@ -865,8 +866,10 @@ function renderPlot() {
       `. Each has its own Re and α (${TOUCH() ? 'tap' : 'hover'} one), so they are a guide only.`;
   ldLegend(pts, dsPts, gridPts);
   if (!pts.length && !dsPts.length && !gridPts.length) {
+    const hidden = window.STATIC && $('#gridAll') && !$('#gridAll').checked;
     svg.append(el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': W < 560 ? 12 : 15 },
-      'No designs at these conditions yet: estimate one, or start the optimiser.'));
+      hidden ? 'Nothing here yet: start the optimiser, or show the precomputed designs (Filter).'
+        : 'No designs at these conditions yet: estimate one, or start the optimiser.'));
     ldMap = null; zoomButtons();
     return;
   }
@@ -912,10 +915,10 @@ function renderPlot() {
   // everything drawn from here on is clipped to the plot, so a zoomed view shows only what is inside it
   const defs = el('defs'), clip = el('clipPath', { id: 'ldClip' });
   clip.append(el('rect', { x: L, y: T, width: pw, height: ph }));
-  const arrowHead = el('marker', { id: 'ldArrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 9, markerHeight: 9,
+  const arrowHead = el('marker', { id: 'ldArrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 12, markerHeight: 12,
     markerUnits: 'userSpaceOnUse', orient: 'auto' });
   arrowHead.append(el('path', { d: 'M0 0.5L10 5L0 9.5L2.6 5z', fill: '#2a6fdb' }));
-  const arrowMuted = el('marker', { id: 'ldArrowMuted', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7,
+  const arrowMuted = el('marker', { id: 'ldArrowMuted', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 10, markerHeight: 10,
     markerUnits: 'userSpaceOnUse', orient: 'auto' });
   arrowMuted.append(el('path', { d: 'M0 0.5L10 5L0 9.5L2.6 5z', fill: CLIMB_COLOR }));
   defs.append(clip, arrowHead, arrowMuted);
@@ -999,9 +1002,12 @@ function renderPlot() {
     for (let i = 1; i < ds.length; i++) {
       const a = ds[i - 1], b = ds[i], ax = X(a.cd_counts), ay = Y(a.cl), bx = X(b.cd_counts), by = Y(b.cl);
       const len = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / (len || 1), uy = (by - ay) / (len || 1), ra = 7, rb = 7.5;
-      if (len > ra + rb + 2)
-        gC.append(el('line', { x1: ax + ux * ra, y1: ay + uy * ra, x2: bx - ux * rb, y2: by - uy * rb, stroke: CLIMB_COLOR,
-          'stroke-width': 1.1, 'stroke-dasharray': i === 1 && c.escape ? '4 3' : null, 'marker-end': 'url(#ldArrowMuted)' }));
+      if (len > ra + rb + 2) {
+        const seg = { x1: ax + ux * ra, y1: ay + uy * ra, x2: bx - ux * rb, y2: by - uy * rb };
+        gC.append(el('line', { ...seg, stroke: '#ffffff', 'stroke-width': 4.2, 'stroke-opacity': 0.85, 'stroke-linecap': 'round' }));
+        gC.append(el('line', { ...seg, stroke: CLIMB_COLOR, 'stroke-width': 2,
+          'stroke-dasharray': i === 1 && c.escape ? '5 3' : null, 'marker-end': 'url(#ldArrowMuted)' }));
+      }
       gC.append(el('line', { x1: ax, y1: ay, x2: bx, y2: by, stroke: 'transparent', 'stroke-width': 8 }));   // to hover
     }
     svg.append(gC);
@@ -1014,9 +1020,12 @@ function renderPlot() {
     const len = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / (len || 1), uy = (by - ay) / (len || 1);
     const exStep = S.optimiser.explore_at != null && i >= S.optimiser.explore_at;   // past the trusted designs
     const ra = radius(a) + 2.5, rb = radius(b) + 2.5, esc = (i === 1 && S.optimiser.escape) || exStep;
-    if (len > ra + rb + 4)
-      svg.append(el('line', { x1: ax + ux * ra, y1: ay + uy * ra, x2: bx - ux * rb, y2: by - uy * rb, stroke: '#2a6fdb',
-        'stroke-width': 1.6, 'stroke-dasharray': esc ? '5 4' : null, 'marker-end': 'url(#ldArrow)', 'pointer-events': 'none' }));
+    if (len > ra + rb + 4) {
+      const seg = { x1: ax + ux * ra, y1: ay + uy * ra, x2: bx - ux * rb, y2: by - uy * rb };
+      svg.append(el('line', { ...seg, stroke: '#ffffff', 'stroke-width': 5, 'stroke-opacity': 0.85, 'stroke-linecap': 'round', 'pointer-events': 'none' }));
+      svg.append(el('line', { ...seg, stroke: '#2a6fdb',
+        'stroke-width': 2.6, 'stroke-dasharray': esc ? '6 4' : null, 'marker-end': 'url(#ldArrow)', 'pointer-events': 'none' }));
+    }
     // the step's number beside the arrow's middle, clear of the line and of the other numbers
     const mx = (ax + ux * ra + bx - ux * rb) / 2, my = (ay + uy * ra + by - uy * rb) / 2;
     const busy = (x, y) => stepMarks.some(([px, py]) => Math.hypot(px - x, py - y) < 18)
@@ -1150,6 +1159,7 @@ function zoomBy(k, cx, cy) {     // k < 1 zooms in, around (cx, cy) in data unit
 }
 function zoomButtons() {
   const on = !!ldView;
+  if (TOUCH()) $('.zoomctl').title = 'Pinch the plot with two fingers to zoom, and move two fingers to pan; Fit shows everything again';
   $('#zFit').classList.toggle('on', on);
   $('#zFit').title = on ? 'Zoomed in: show all the designs again' : 'Showing everything';
   $('#zNote').textContent = !on ? '' : ldView.manual ? 'zoomed' : 'zoomed to the optimiser';
@@ -1205,6 +1215,35 @@ $('#zFit').onclick = () => setView(null);
   // a drag that ends on a point must not also select it
   svg.addEventListener('click', ev => { if (dragged) { ev.stopPropagation(); ev.preventDefault(); dragged = false; } }, true);
   svg.addEventListener('dblclick', ev => { if (ldMap && plotPoint(ev).inside) { ev.preventDefault(); setView(null); } });
+  // touch screens: two fingers pinch to zoom and move the plot, around the point between them; one finger still
+  // scrolls the page and taps a point. The page's own pinch-zoom is kept off the plot only (touch-action in the CSS,
+  // and Safari's gesture events, which older iOS versions use to zoom the page).
+  let pinch = null;
+  const mid = t => ({ clientX: (t[0].clientX + t[1].clientX) / 2, clientY: (t[0].clientY + t[1].clientY) / 2 });
+  const spread = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  svg.addEventListener('touchstart', ev => {
+    if (!ldMap || ev.touches.length !== 2) return;
+    ev.preventDefault();
+    const m0 = mid(ev.touches);
+    pinch = { d0: Math.max(spread(ev.touches), 10), m0, p0: plotPoint(m0), r: svg.getBoundingClientRect(),
+              view: { x0: ldMap.x0, x1: ldMap.x1, y0: ldMap.y0, y1: ldMap.y1 } };
+    $('#tip').style.display = 'none';
+  }, { passive: false });
+  svg.addEventListener('touchmove', ev => {
+    if (!pinch || ev.touches.length !== 2) return;
+    ev.preventDefault();
+    const k = Math.min(6, Math.max(1 / 6, pinch.d0 / Math.max(spread(ev.touches), 10)));   // above 1 zooms out
+    const v = pinch.view, p = pinch.p0, m = mid(ev.touches), s = ldMap.W / pinch.r.width;
+    let x0 = p.x - (p.x - v.x0) * k, x1 = p.x + (v.x1 - p.x) * k, y0 = p.y - (p.y - v.y0) * k, y1 = p.y + (v.y1 - p.y) * k;
+    const dx = (m.clientX - pinch.m0.clientX) * s / ldMap.pw * (x1 - x0), dy = (m.clientY - pinch.m0.clientY) * s / ldMap.ph * (y1 - y0);
+    x0 -= dx; x1 -= dx; y0 += dy; y1 += dy;
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => setView({ x0, x1, y0, y1 }));
+  }, { passive: false });
+  const pinchEnd = ev => { if (!ev.touches || ev.touches.length < 2) pinch = null; };
+  svg.addEventListener('touchend', pinchEnd);
+  svg.addEventListener('touchcancel', pinchEnd);
+  for (const g of ['gesturestart', 'gesturechange', 'gestureend']) svg.addEventListener(g, ev => ev.preventDefault(), { passive: false });
   svg.addEventListener('wheel', ev => {             // pinch on a trackpad arrives as a wheel event with ctrlKey
     if (!ldMap || !(ev.ctrlKey || ev.metaKey)) return;
     const p = plotPoint(ev);
@@ -1850,7 +1889,7 @@ function staticSetup() {
     (g.train_near ? `. The model learned from ${g.train_total ? g.train_total + ' ' : ''}CFD runs spread over all angles and Reynolds numbers, ` +
       `${g.train_near[String(g.aoas[0])]} of them within 2° and 0.5 million of this point` : '') +
     `: where the flow changes character it is less sure, the trust check flags those sections, and the CFD checks tab shows which flags were right.`
-      : g.aoas.some(a => a >= 12) ? 'At 12° and 15° the flow starts to separate at the trailing edge.' : '') +
+      : g.aoas.some(a => a >= 12) ? 'From about 10° the flow starts to separate at the trailing edge, so the trust check flags more and more sections as the angle rises.' : '') +
     `</p>${connText}</details>`;
   $('main').append(note);       // at the bottom: the page opens on the designer itself
   if (live) {
@@ -1867,7 +1906,9 @@ function staticSetup() {
   csvLink.querySelector('button').textContent = 'Copy table as CSV';
   csvLink.addEventListener('click', ev => { ev.preventDefault(); STATIC.csv(); });
   const lab = document.createElement('label');
-  lab.innerHTML = '<input type="checkbox" id="gridAll" checked> all precomputed designs';
+  lab.innerHTML = '<input type="checkbox" id="gridAll"> show all precomputed designs';
+  lab.title = 'The 180 sections precomputed at this angle, flagged ones in red. Hidden by default: the plot shows the CFD runs, '
+    + 'your designs and the optimiser\'s seeds and climbs';
   $('.dspanel').prepend(lab);
   $('#gridAll').addEventListener('input', () => renderPlot());
   document.querySelector('.row.limits').style.display = 'none';
