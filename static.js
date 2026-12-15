@@ -718,14 +718,14 @@
     il.sort((a, b) => G.xs[a] - G.xs[b]);
     return [iu.concat(il), iu.length];
   }
-  async function liveSurfaceAndField(d, extra) {
+  async function liveSurfaceAndField(d, extra, picture = true) {
     const G = extra.mesh, cp = extra.cp_mean, rd = (v, k) => Math.round(v * 10 ** k) / 10 ** k;
     const [order, nUp] = wallOrder(G);
     Object.defineProperty(d, '_surface', { value: { x: order.map(i => rd(G.xs[i], 5)), y: order.map(i => rd(G.ys[i], 5)),
       cp: order.map(i => rd(cp[i], 4)), n_upper: nUp, std: order.map(i => rd(extra.cp_std_wall[i], 4)) }, writable: true });
     d.surface = true;
-    if (!LIVE()) {      // the picture is drawn on the remote compute server; the numbers and the surface Cp stand without it
-      d.field_error = 'not connected';
+    if (!picture || !LIVE()) {   // the picture is drawn on the remote compute server; the numbers and the surface Cp stand without it
+      d.field_error = picture ? 'not connected' : 'not drawn by a sweep';
       return;
     }
     const [x0, x1, y0, y1] = [-0.5, 1.5, -0.5, 0.5], pad = 0.05, xs = [], ys = [], cs = [];
@@ -769,29 +769,38 @@
     const into = grid ? addDesign(grid, source)[0] : have;   // the table's design, scored again in place
     return computeHere(x, key, naca, source, {}, 0, performance.now(), tell, into);
   }
-  // into: a design of the table to score again, which keeps its number, source, origin and CFD check
+  // A sweep's point, scored here: the 5 models on its 4 graphs only. It skips the trust check's runs at α ± 1° (it
+  // keeps the trailing-edge result of the answer it replaces, worked out on the same mesh; a point with none has no
+  // trailing-edge check) and the pressure-field picture, drawn on the remote compute server (the answer it replaces
+  // keeps its picture). into: a design of the table to score again, which keeps its number, source, origin and CFD check
   async function computeHere(x, key, naca, source, more, meshS, t0, tell, into = null) {
     const rec = { key, naca, ...x, ...more };
-    const res = await browserResult(rec, (f, msg) => tell(`${naca} at α ${fmtG(x.aoa)}°, Re ${fmtG(x.re / 1e6)} million: ${msg}`, f));
+    const res = await browserResult(rec, (f, msg) => tell(`${naca} at α ${fmtG(x.aoa)}°, Re ${fmtG(x.re / 1e6)} million: ${msg}`, f),
+                                    { noSlope: true });
     const d = { key, naca, m: x.m, p: x.p, t: x.t, re: x.re, aoa: x.aoa, id: into ? into.id : st.nextId++, source, backend: 'static', computed: 'browser',
                 created: new Date().toISOString().slice(0, 19), mesh_s: Math.round(meshS * 10) / 10, graphs: 4, graph_nodes: res.nodes,
                 _src: { kind: 'live', key } };
     for (const k of BROWSER_KEYS) if (res[k] !== undefined) d[k] = res[k];
     d.flags = [...(d.flags || [])]; d.flag_reasons = { ...(d.flag_reasons || {}) };
-    const rf = rangeFlag(d);                          // the trust check's input check (the browser ran the other two)
+    if (into && into.lift_slope_rel != null) {        // the trailing-edge result of the answer it replaces
+      d.lift_slope_rel = into.lift_slope_rel;
+      const why = (into.flag_reasons || {}).te_separation;
+      if (why) { d.flag_reasons.te_separation = why; d.flags.push('te_separation'); }
+    } else d.te_skipped = true;
+    const rf = rangeFlag(d);                          // the trust check's input check (the browser ran the disagreement)
     d.in_range = !rf;
-    if (rf) {
-      d.flag_reasons = { range: rf, ...d.flag_reasons }; d.flags = ['range', ...d.flags.filter(f => f !== 'range')];
-      d.flag = true; d.flag_reason = Object.values(d.flag_reasons).join('; ');
-    }
-    if (LIVE()) tell(`${naca}: drawing its pressure field on ${REMOTE}`);
-    await liveSurfaceAndField(d, res._extra);
+    if (rf) { d.flag_reasons = { range: rf, ...d.flag_reasons }; d.flags = ['range', ...d.flags.filter(f => f !== 'range')]; }
+    d.flag = d.flags.length > 0; d.flag_reason = Object.values(d.flag_reasons).join('; ');
+    await liveSurfaceAndField(d, res._extra, false);  // the surface Cp, worked out here; no picture
     d.seconds = Math.round((performance.now() - t0) / 100) / 10;
     if (into && st.designs.includes(into)) {
-      const keep = { source: into.source, _src: into._src, cfd: into.cfd, accepted_run: into.accepted_run };
+      const keep = { source: into.source, _src: into._src, cfd: into.cfd, accepted_run: into.accepted_run, field: into.field };
+      if (into.field) delete d.field_error;
       for (const k of Object.keys(into)) delete into[k];
       Object.assign(into, d);
       for (const [k, v] of Object.entries(keep)) if (v !== undefined) into[k] = v;
+      if ('_surface' in into) into._surface = d._surface;           // not enumerable: not copied by Object.assign
+      else Object.defineProperty(into, '_surface', { value: d._surface, writable: true });
       if (into.cfd) judge(into, st.settings.limits);
       markSeen(into);
       bump();
@@ -1272,10 +1281,12 @@
     pool = null;
     abortRun(new Error('stopped'));
   }
-  async function browserResult(rec, onProgress) {
-    if (results.has(rec.key)) { onProgress(1, 'Done (computed earlier in this browser)'); return { ...results.get(rec.key), cached: true }; }
-    const res = await runInBrowser(rec, onProgress, 'run');
-    results.set(rec.key, res);
+  // opts.noSlope: without the runs at α ± 1° (a sweep's point); a full answer computed earlier serves it too
+  async function browserResult(rec, onProgress, opts = {}) {
+    const c = results.get(rec.key);
+    if (c && (opts.noSlope || !c.noSlope)) { onProgress(1, 'Done (computed earlier in this browser)'); return { ...c, cached: true }; }
+    const res = await runInBrowser(rec, onProgress, 'run', opts);
+    if (!(c && res.noSlope)) results.set(rec.key, res);
     return res;
   }
   // the gradient of L/D with respect to camber, camber position and thickness, computed here (cached)
@@ -1296,20 +1307,20 @@
     st.status = { text: `${d.naca}: computed in your browser in ${d.seconds.toFixed(0)} s`, since: Date.now() / 1000, busy: false };
     bump();
   }
-  async function runInBrowser(rec, onProgress, cmd) {
+  async function runInBrowser(rec, onProgress, cmd, opts = {}) {
     if (browserBusy) throw new Error('the model is already running in this browser');
     browserBusy = true;
     const tk = token = { aborted: false };
     try {
       return await new Promise((resolve, reject) => {
         abortRun = reject;
-        runOnce(rec, onProgress, tk, cmd).then(resolve, reject);
+        runOnce(rec, onProgress, tk, cmd, opts).then(resolve, reject);
       });
     } finally {
       browserBusy = false; abortRun = null; token = null;
     }
   }
-  async function runOnce(rec, onProgress, tk, cmd) {
+  async function runOnce(rec, onProgress, tk, cmd, opts = {}) {
     const live = () => { if (tk.aborted) throw new Error('stopped'); };
     const B = D.grid.browser;
     if (!B) throw new Error('this site was published without the model files');
@@ -1338,13 +1349,13 @@
     live();
     // the lift-curve slope for the trailing-edge check (surrogate_backend._lift_slope): each model's lift on the first
     // graph with the inflow turned 1 degree down and up, the same mesh
-    const turned = cmd === 'grad' ? [] : [-1, 1].map(dd => ({ dd, X7: GNN.sectionInputs(G, Uin, rec.aoa + dd).X7 }));
+    const turned = cmd === 'grad' || opts.noSlope ? [] : [-1, 1].map(dd => ({ dd, X7: GNN.sectionInputs(G, Uin, rec.aoa + dd).X7 }));
     const M = B.members, nPass = M.length * graphs.length + M.length * turned.length;
     const outs = M.map(() => []), lift = { '-1': [], '1': [] };
     let done = 0;
     const partial = new Map();
     const what = cmd === 'grad' ? 'Differentiating the 5 models on the 4 graphs'
-      : 'Running the 5 models on the 4 graphs, and on one with the inflow turned ±1°';
+      : turned.length ? 'Running the 5 models on the 4 graphs, and on one with the inflow turned ±1°' : 'Running the 5 models on the 4 graphs';
     const tell = () => {
       let f = done;
       for (const v of partial.values()) f += v;
@@ -1384,9 +1395,9 @@
     if (cmd === 'grad') return { ...GNN.ensembleGrad(outs, M), seconds, workers: workers.length };
     // the ensemble and its trust check (gnn.js: surrogate_backend._trust, Stratford, designer._apply_trust)
     const avg = a => a.reduce((s, v) => s + v, 0) / a.length;
-    const te = { lift_slope_rel: (avg(lift['1']) - avg(lift['-1'])) / 2 / (2 * Math.PI * Math.PI / 180) };
+    const te = turned.length ? { lift_slope_rel: (avg(lift['1']) - avg(lift['-1'])) / 2 / (2 * Math.PI * Math.PI / 180) } : null;
     const res = GNN.ensemble(G, graphs, outs, M, D.grid.calibration || {}, Uin, B.nu, te);
-    return { ...res, threshold: (D.grid.calibration || {}).threshold, seconds, workers: workers.length, nodes: G.n,
+    return { ...res, threshold: (D.grid.calibration || {}).threshold, seconds, workers: workers.length, nodes: G.n, noSlope: !turned.length,
              _extra: { cp_mean: res.cp_mean, cp_std_wall: res.cp_std_wall, mesh: G } };
   }
 

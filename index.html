@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.23">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.24">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -632,8 +632,8 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=0128f30e49"></script>
-<script src="static.js?v=0128f30e49"></script>
+<script src="gnn.js?v=23a550b6eb"></script>
+<script src="static.js?v=23a550b6eb"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -837,7 +837,7 @@ function checkList(d) {
       ready && d.disagreement != null ? `${near(d.disagreement, c.threshold)}× the usual spread${d.disagreement_on ? `, on ${d.disagreement_on}` : ''} (flag above ${c.threshold})` : notYet) +
     row('te_separation', d.lift_slope_rel != null ? !f.te_separation : null, d.lift_slope_rel != null
       ? `lift-curve slope ${near(d.lift_slope_rel, c.te_slope || 0.8)} × 2π per radian, from α ± 1° (flag below ${c.te_slope || 0.8}: the curve has bent over)`
-      : 'not computed: this design was estimated before the check existed') +
+      : d.te_skipped ? 'not computed: a sweep in your browser skips the runs at α ± 1°' : 'not computed: this design was estimated before the check existed') +
     `</div>`;
 }
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
