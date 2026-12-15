@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.18">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.20">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -469,7 +469,7 @@
             <label title="The CFD checks of designs (black crosses), each with its design, flagged or not. Hidden, except the selected design's; the CFD checks tab keeps them all"><input type="checkbox" id="dsChecks"> CFD checks of designs</label>
             <label title="The optimiser's designs, and the last run's path, climbs and seeds"><input type="checkbox" id="dsRuns" checked> optimisation runs</label>
             <label title="Your trusted designs (grey dots). Hidden at each start, except the one selected; the table keeps them all"><input type="checkbox" id="dsYours"> your designs</label>
-            <label title="The best trusted design's blue dot, its dashed L/D line and its label. Hidden at each start; then the design shows as a dot of its own kind, if that kind is shown"><input type="checkbox" id="dsBest"> best trusted design</label>
+            <label title="The best trusted design's blue dot, its dashed L/D line and its label. Hidden at each start, and shown when an optimiser run ends; while hidden, the design shows as a dot of its own kind, if that kind is shown"><input type="checkbox" id="dsBest"> best trusted design</label>
             <span class="dshead">CFD runs behind the model</span>
             <label><input type="checkbox" id="dsTrain" checked> training</label>
             <label><input type="checkbox" id="dsVal" checked> validation</label>
@@ -632,8 +632,8 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=96a982c09e"></script>
-<script src="static.js?v=96a982c09e"></script>
+<script src="gnn.js?v=3a38a1e435"></script>
+<script src="static.js?v=3a38a1e435"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -1684,6 +1684,17 @@ function legendHtml(items) {
 // it is shown, or the one selected.
 const PLOT_TOGGLES = { dsFlagged: false, dsChecks: false, dsRuns: true, dsYours: false, dsBest: false };
 const PLOT_FRESH = new Set(['dsYours', 'dsBest']);          // not remembered: hidden at each start
+// an optimiser run that ends (local or global, finished or stopped) shows the best trusted design: the run's run number
+// and state at the last poll, so that a run too short to be seen running counts too
+let optSeen = null;
+function showBestAfterRun(o) {
+  const ended = optSeen && !o.running && (optSeen.running || o.run !== optSeen.run);
+  optSeen = { run: o.run, running: !!o.running };
+  if (!ended || $('#dsBest').checked) return false;
+  $('#dsBest').checked = true;
+  renderDsToggles();
+  return true;
+}
 for (const [id, def] of Object.entries(PLOT_TOGGLES)) {
   let v = def;
   if (!PLOT_FRESH.has(id)) {
@@ -2961,8 +2972,13 @@ function optAnswers() {
   return out;
 }
 // the 12 best designs here, then the run's answers that rank lower (marked .more)
+// the designs estimated, or reached by the optimiser, since the designer started (the web version: since the page
+// opened); a designer from before 1.19 sends no list, and then every design counts
+const sessionSet = () => (S.session_ids ? new Set(S.session_ids) : null);
 function optRows() {
-  const all = S.designs.filter(d => here(d) && !d.error && d.ld != null && d.source !== 'grid' && !fromDesktop(d)).sort((a, b) => b.ld - a.ld);
+  const ses = sessionSet();
+  const all = S.designs.filter(d => here(d) && !d.error && d.ld != null && d.source !== 'grid' && !fromDesktop(d) && (!ses || ses.has(d.id)))
+    .sort((a, b) => b.ld - a.ld);
   const top = all.slice(0, 12), ans = optAnswers();
   return top.concat(all.slice(12).filter(d => ans.has(d.id)).map(d => Object.assign(Object.create(d), { more: true })));
 }
@@ -2978,8 +2994,9 @@ function renderOptList() {
   if (sig === optSig) return;
   optSig = sig;
   const more = rows.filter(d => d.more).length;
-  $('#optListNote').textContent = !rows.length ? 'No designs at these conditions yet: estimate one, or run the optimiser.'
-    : `${rows.length - more === 12 ? 'The 12 best of the designs' : 'The designs'} scored at ${fmtRe(S.settings.re)}, α ${S.settings.aoa}°, highest L/D first` +
+  $('#optListNote').textContent = !rows.length ? (S.session_ids ? 'None yet in this session: run the optimiser, or estimate a design at these ' +
+      'conditions. The designs table keeps the earlier ones.' : 'No designs at these conditions yet: estimate one, or run the optimiser.')
+    : `${rows.length - more === 12 ? 'The 12 best of the designs' : 'The designs'} scored ${S.session_ids ? 'in this session ' : ''}at ${fmtRe(S.settings.re)}, α ${S.settings.aoa}°, highest L/D first` +
       (more ? `, then ${more} more of the last run's answers` : '') + '.' +
       (canCfd && canSweep ? ' Tick designs to check them in CFD, or to sweep them in angle and Reynolds number (how close each is to stall).'
         : canCfd ? ' Tick designs to check them in CFD.' : canSweep ? ' Tick the ones to sweep in angle and Reynolds number, to see how close each is to stall.' : '');
@@ -3637,7 +3654,8 @@ async function poll() {
       if (window.STATIC) staticSetup();
     }
     if (s.dataset_n !== dsLoaded) loadDataset();
-    if (s.version !== shownVersion) {
+    const bestOn = showBestAfterRun(s.optimiser || {});
+    if (s.version !== shownVersion || bestOn) {
       shownVersion = s.version;
       if (pendingSelect) {   // select the design just estimated, once it appears
         const d = [...S.designs].reverse().find(x => here(x) && x.m === pendingSelect.m && x.p === pendingSelect.p && x.t === pendingSelect.t);

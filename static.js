@@ -15,7 +15,7 @@
   const D = {};                                   // exported data
   const cache = {};                               // lazily loaded files
   const st = {
-    version: 1, designs: [], nextId: 1, last_error: null,
+    version: 1, designs: [], nextId: 1, last_error: null, session: new Set(),
     status: { text: 'Loading the precomputed designs', since: Date.now() / 1000, busy: true },
     optimiser: { running: false, evals: 0, budget: 0, message: '', stop: false, start_id: null, best_id: null, run: 0,
                  path_ids: [], tried_ids: [], escape: null, mode: 'local', best_flagged_id: null, explore_at: null, starts: [] },
@@ -146,10 +146,10 @@
     bump();
   })();
 
-  function addDesign(rec, source) {
+  function addDesign(rec, source, seen = true) {     // seen: this visit reached it (a CFD job's design is not)
     const key = keyOf(rec.aoa, rec.m, rec.p, rec.t);
     const have = st.designs.find(d => d._src.kind === 'grid' && d._src.key === key);
-    if (have) return [have, false];
+    if (have) { if (seen) markSeen(have); return [have, false]; }
     // the same conditions already here from a CFD job's stored prediction: that design takes the precomputed
     // answer (keeping its number and CFD check), so the table and the sweeps hold one design per condition
     const fullKey = designKey(rec.re, rec.aoa, rec.m, rec.p, rec.t);
@@ -160,15 +160,19 @@
       Object.assign(old, rec, { id: keepId, source: keepSource, backend: 'static', created: new Date().toISOString().slice(0, 19),
                                 seconds: 0, _src: { kind: 'grid', key } });
       if (keepCfd) { old.cfd = keepCfd; judge(old, st.settings.limits); }
+      if (seen) markSeen(old);
       bump();
       return [old, false];
     }
     const d = { ...rec, id: st.nextId++, source, backend: 'static', created: new Date().toISOString().slice(0, 19),
                 seconds: 0, _src: { kind: 'grid', key } };
     st.designs.push(d);
+    if (seen) markSeen(d);
     bump();
     return [d, true];
   }
+  // the designs estimated, or reached by the optimiser, during this visit: the Optimiser tab's list holds only these
+  function markSeen(d) { if (d && !d.error) st.session.add(d.id); }
   function snap(m, p, t, aoa) {
     const A = D.grid.axes;
     m = nearest(A.m, m);
@@ -744,7 +748,7 @@
     checkSection(x);
     const key = designKey(x.re, x.aoa, x.m, x.p, x.t), naca = nacaLabel(x.m, x.p, x.t);
     const have = st.designs.find(d => d.key === key && !d.error && d.cl != null);
-    if (have && !force) return [have, false];
+    if (have && !force) { markSeen(have); return [have, false]; }
     const grid = gridRecord(x);
     if (grid) return addDesign(grid, source);
     if (savedMesh(x)) return browserDesign(x, source, tell);
@@ -757,7 +761,7 @@
   async function browserDesign(x, source, tell = text => say(text)) {
     const key = designKey(x.re, x.aoa, x.m, x.p, x.t), naca = nacaLabel(x.m, x.p, x.t);
     const have = st.designs.find(d => d.key === key && !d.error && d.cl != null);
-    if (have) return [have, false];
+    if (have) { markSeen(have); return [have, false]; }
     const grid = gridRecord(x);
     if (grid) return addDesign(grid, source);
     if (!savedMesh(x)) throw new Error(`${naca} at ${fmtG(x.aoa)}° has no saved mesh`);
@@ -781,6 +785,7 @@
     await liveSurfaceAndField(d, res._extra);
     d.seconds = Math.round((performance.now() - t0) / 100) / 10;
     st.designs.push(d);
+    markSeen(d);
     bump();
     return [d, true];
   }
@@ -832,7 +837,7 @@
       if (st.designs.some(x => x.key === j.key && x._src.kind === 'example')) continue;     // checked with the desktop app
       let d = st.designs.find(x => x.key === j.key && !x.error);
       const grid = d ? null : gridRecord({ re: j.re, aoa: j.aoa, m: j.m, p: j.p, t: j.t });
-      if (grid) [d] = addDesign(grid, 'cfd');      // a precomputed condition: judged against this version's answer
+      if (grid) [d] = addDesign(grid, 'cfd', false);   // a precomputed condition: judged against this version's answer
       if (!d) {
         const pr = j.prediction || {};
         if (pr.cl == null || pr.cd == null) continue;                                       // nothing to judge it against
@@ -1095,7 +1100,7 @@
       re_range: RE_RANGE, aoa_range: AOA_RANGE,
       sweeps: st.sweeps, sweep_limits: { ...SWEEP, grid_re: g.re, grid_aoas: g.aoas, remote: LIVE() },
       opt_bounds: { m: [Math.min(...A.m), Math.max(...A.m)], p: [Math.min(...A.p), Math.max(...A.p)], t: [Math.min(...A.t), Math.max(...A.t)] },
-      designs: st.designs, now: Date.now() / 1000, dataset_n: D.dataset.length,
+      designs: st.designs, now: Date.now() / 1000, dataset_n: D.dataset.length, session_ids: [...st.session],
     };
   }
   // the grid's flagged designs that no CFD-checked example covers yet (the page sorts them)
