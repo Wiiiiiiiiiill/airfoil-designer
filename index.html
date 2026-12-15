@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.21">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.22">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -632,8 +632,8 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=3a38a1e435"></script>
-<script src="static.js?v=3a38a1e435"></script>
+<script src="gnn.js?v=0128f30e49"></script>
+<script src="static.js?v=0128f30e49"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -2992,11 +2992,14 @@ function optAnswers() {
 // the designs estimated, or reached by the optimiser, since the designer started (the web version: since the page
 // opened); a designer from before 1.19 sends no list, and then every design counts
 const sessionSet = () => (S.session_ids ? new Set(S.session_ids) : null);
+// the list holds what the plot shows of this session: the last run's path (a global search's seeds and climbs) and
+// answers, and the designs you estimated; the run's other tries and earlier runs' designs stay in the designs table
 function optRows() {
-  const ses = sessionSet();
-  const all = S.designs.filter(d => here(d) && !d.error && d.ld != null && d.source !== 'grid' && !fromDesktop(d) && (!ses || ses.has(d.id)))
+  const ses = sessionSet(), run = runPlotIds(), ans = optAnswers();
+  const mine = d => !ses || run.has(d.id) || ans.has(d.id) || (ses.has(d.id) && isYours(d));
+  const all = S.designs.filter(d => here(d) && !d.error && d.ld != null && d.source !== 'grid' && !fromDesktop(d) && mine(d))
     .sort((a, b) => b.ld - a.ld);
-  const top = all.slice(0, 12), ans = optAnswers();
+  const top = all.slice(0, 12);
   return top.concat(all.slice(12).filter(d => ans.has(d.id)).map(d => Object.assign(Object.create(d), { more: true })));
 }
 function optPicked(rows) { return rows.filter(d => optSel.has(geomKey(d))); }
@@ -3013,7 +3016,7 @@ function renderOptList() {
   const more = rows.filter(d => d.more).length;
   $('#optListNote').textContent = !rows.length ? (S.session_ids ? 'None yet in this session: run the optimiser, or estimate a design at these ' +
       'conditions. The designs table keeps the earlier ones.' : 'No designs at these conditions yet: estimate one, or run the optimiser.')
-    : `${rows.length - more === 12 ? 'The 12 best of the designs' : 'The designs'} scored ${S.session_ids ? 'in this session ' : ''}at ${fmtRe(S.settings.re)}, α ${S.settings.aoa}°, highest L/D first` +
+    : `${rows.length - more === 12 ? 'The 12 best of the designs' : 'The designs'} ${S.session_ids ? "of the last run and those you estimated in this session, " : 'scored '}at ${fmtRe(S.settings.re)}, α ${S.settings.aoa}°, highest L/D first` +
       (more ? `, then ${more} more of the last run's answers` : '') + '.' +
       (canCfd && canSweep ? ' Tick designs to check them in CFD, or to sweep them in angle and Reynolds number (how close each is to stall).'
         : canCfd ? ' Tick designs to check them in CFD.' : canSweep ? ' Tick the ones to sweep in angle and Reynolds number, to see how close each is to stall.' : '');
@@ -3197,8 +3200,10 @@ function swPlan() {
   if (doP && (c.polar.re < lim.re[0] || c.polar.re > lim.re[1])) errs.push(`a Reynolds number between ${lim.re[0] / 1e6} and ${lim.re[1] / 1e6} million`);
   if (doR && (c.reynolds.re_from < lim.re[0] || c.reynolds.re_to > lim.re[1])) errs.push(`Reynolds numbers between ${lim.re[0] / 1e6} and ${lim.re[1] / 1e6} million`);
   let mesh = 0, fast = 0, have = 0, total = 0, outside = 0;
+  const swept = sweptSet(), savedM = (S.sweeps && S.sweeps.saved_meshes) || {};
   for (const s of des) {
-    const pts = new Map(), mine = S.designs.filter(d => !d.error && sameGeom(d, s)), meshed = new Set(mine.map(d => d.aoa));
+    const pts = new Map(), mine = S.designs.filter(d => !d.error && sameGeom(d, s) && (!swept || swept.has(d.id)));
+    const meshed = new Set(swept ? savedM[s.key] || [] : mine.map(d => d.aoa));   // angles with a mesh to reuse
     for (const r of res) pts.set(`${r}|${c.reynolds.aoa}`, [r, c.reynolds.aoa]);
     for (const a of aoas) pts.set(`${c.polar.re}|${a}`, [c.polar.re, a]);
     for (const [r, a] of pts.values()) {
@@ -3219,7 +3224,10 @@ function swWebPlan(P) {
   const inG = a => g.aoas.some(x => Math.abs(x - a) < 1e-6);
   const gd = des.filter(onGrid), off = des.filter(s => !onGrid(s));
   const aoas = P.aoas.filter(inG), aoasOut = P.aoas.filter(a => !inG(a)), reOk = !P.doR || inG(c.reynolds.aoa);
-  const scored = (s, r, a) => S.designs.some(d => !d.error && d.cl != null && sameGeom(d, s) && relEq(d.re, r) && Math.abs(d.aoa - a) < 1e-6);
+  // a point is scored again here the first time this visit sweeps it, if this browser can run the models
+  const again = !!S.sweep_ids && STATIC.canRunModel(), swept = sweptSet();
+  const scored = (s, r, a) => S.designs.some(d => !d.error && d.cl != null && sameGeom(d, s) && relEq(d.re, r) && Math.abs(d.aoa - a) < 1e-6 &&
+    (!again || swept.has(d.id)));
   let saved = 0, model = 0, have = 0, meshes = 0;
   const pts = s => {
     const m = new Map();
@@ -3229,11 +3237,11 @@ function swWebPlan(P) {
   };
   for (const s of gd) for (const [r, a] of pts(s)) {
     if (!inG(a)) continue;
-    if (scored(s, r, a)) have++; else if (relEq(r, g.re)) saved++; else model++;
+    if (scored(s, r, a)) have++; else if (relEq(r, g.re) && !again) saved++; else model++;
   }
   for (const s of des) {                 // remote compute: the angles with no saved mesh and nothing scored there yet
     const angles = new Set(pts(s).map(([, a]) => a));
-    for (const a of angles) if (!(onGrid(s) && inG(a)) && !S.designs.some(d => !d.error && sameGeom(d, s) && Math.abs(d.aoa - a) < 1e-6)) meshes++;
+    for (const a of angles) if (!(onGrid(s) && inG(a)) && !S.designs.some(d => !d.error && sameGeom(d, s) && Math.abs(d.aoa - a) < 1e-6 && (!again || swept.has(d.id)))) meshes++;
   }
   const secs = S.designs.filter(d => d.computed === 'browser' && d.seconds && !d.mesh_s).slice(-12).map(d => d.seconds).sort((x, y) => x - y);
   return { g, gd, off, aoasOut, reOk, saved, model, have, meshes, total: saved + model + have,
@@ -3246,11 +3254,12 @@ function swWebText(P) {
   if (!W.reOk) left.push(`the Reynolds sweep at α ${c.reynolds.aoa}° (the precomputed angles are ${W.aoaText}°)`);
   if (W.off.length) left.push(W.off.map(s => s.naca).join(', '));
   let t = !W.total ? 'Run in your browser has nothing to do here: it takes only the precomputed sections, at the precomputed angles.'
-    : `Run in your browser: ${pl(W.total, 'point')} for ${pl(W.gd.length, 'design')}, ${W.saved + W.have} from the saved answers or your table, at once` +
-      (W.model ? `, and ${W.model} computed here on the saved meshes (other Reynolds numbers), ` +
+    : `Run in your browser: ${pl(W.total, 'point')} for ${pl(W.gd.length, 'design')}` +
+      (W.saved + W.have ? `, ${W.saved + W.have} from ${W.saved ? 'the saved answers or your table' : "this visit's sweeps"}, at once` : '') +
+      (W.model ? `${W.saved + W.have ? ', and' : ':'} ${W.model} computed here by the 5 models on the saved meshes, ` +
         (W.sec ? `about ${fmtDur(Math.max(W.model * W.sec / 60, 0.5))}` : '10 to 60 s each, depending on the device') : '') + '.';
   if (left.length) t += ` Not precomputed, so left out in your browser: ${left.join('; ')}.`;
-  t += LIVE() ? ` Run on remote compute: every point, ${W.meshes ? `with ${pl(W.meshes, 'new mesh')} made there (about a minute each)` : 'with no new mesh needed'};` +
+  t += LIVE() ? ` Run on remote compute: every point, ${W.meshes ? `with ${pl(W.meshes, 'mesh')} from there (about a minute each it has to make)` : 'with no new mesh needed'};` +
       ' the 5 models still run in your browser.'
     : ' Remote compute, for other angles and sections, is not connected right now.';
   return [t, W];
@@ -3282,9 +3291,9 @@ function renderSweepTab() {
     : `${P.total} point${P.total === 1 ? '' : 's'} for ${des.length} design${des.length === 1 ? '' : 's'}` +
       (P.doP ? ` (${P.aoas.length} angle${P.aoas.length === 1 ? '' : 's'}` : ' (') + (P.doP && P.doR ? ', ' : '') +
       (P.doR ? `${P.res.length} Reynolds number${P.res.length === 1 ? '' : 's'})` : ')') + ': ' +
-      (P.mesh + P.fast === 0 ? 'all already scored, so it is instant.'
-        : `${P.mesh} new angle${P.mesh === 1 ? '' : 's'} to mesh (about 15 s each), ${P.fast} on a mesh already made` +
-          (P.have ? `, ${P.have} already in your table` : '') + `. About ${fmtDur(Math.max(P.minutes, 0.5))}.`) +
+      (P.mesh + P.fast === 0 ? `all already ${S.sweep_ids ? 'swept in this session' : 'scored'}, so it is instant.`
+        : `${P.mesh} new angle${P.mesh === 1 ? '' : 's'} to mesh (about 15 s each), ${P.fast} ${S.sweep_ids ? 'on a saved mesh (the models only)' : 'on a mesh already made'}` +
+          (P.have ? `, ${P.have} already ${S.sweep_ids ? 'swept in this session' : 'in your table'}` : '') + `. About ${fmtDur(Math.max(P.minutes, 0.5))}.`) +
       (P.outside ? ` ${P.outside} point${P.outside === 1 ? ' is' : 's are'} outside the training data and will be flagged.` : '');
   $('#swPlan').textContent = plan;
   $('#swPlan').classList.toggle('warnline', !!P.errs.length);
@@ -3336,10 +3345,13 @@ function onePer(list, at) {
   }
   return [...pick.values()];
 }
+// the points a sweep scored in this session (on the web, during this visit); a designer from before 1.22 sends no
+// list, and then every design of the section counts
+const sweptSet = () => (S && S.sweep_ids ? new Set(S.sweep_ids) : null);
 function sweepSeries() {
-  const w = (S && S.sweeps) || {}, pol = w.polar, rey = w.reynolds;
+  const w = (S && S.sweeps) || {}, pol = w.polar, rey = w.reynolds, swept = sweptSet();
   return sweepDesigns().map(s => {
-    const mine = S.designs.filter(d => !d.error && d.cl != null && sameGeom(d, s));
+    const mine = S.designs.filter(d => !d.error && d.cl != null && sameGeom(d, s) && (!swept || swept.has(d.id)));
     return { s, color: SWC[(s.c || 0) % SWC.length],
       polar: !pol ? [] : onePer(mine.filter(d => relEq(d.re, pol.re) && d.aoa >= pol.aoa_from - 1e-6 && d.aoa <= pol.aoa_to + 1e-6),
         d => Math.round(d.aoa * 1000)).sort((a, b) => a.aoa - b.aoa),

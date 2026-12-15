@@ -15,7 +15,7 @@
   const D = {};                                   // exported data
   const cache = {};                               // lazily loaded files
   const st = {
-    version: 1, designs: [], nextId: 1, last_error: null, session: new Set(),
+    version: 1, designs: [], nextId: 1, last_error: null, session: new Set(), swept: new Set(),
     status: { text: 'Loading the precomputed designs', since: Date.now() / 1000, busy: true },
     optimiser: { running: false, evals: 0, budget: 0, message: '', stop: false, start_id: null, best_id: null, run: 0,
                  path_ids: [], tried_ids: [], escape: null, mode: 'local', best_flagged_id: null, explore_at: null, starts: [] },
@@ -750,27 +750,30 @@
     const have = st.designs.find(d => d.key === key && !d.error && d.cl != null);
     if (have && !force) { markSeen(have); return [have, false]; }
     const grid = gridRecord(x);
-    if (grid) return addDesign(grid, source);
-    if (savedMesh(x)) return browserDesign(x, source, tell);
+    if (grid && !force) return addDesign(grid, source);
+    if (savedMesh(x)) return browserDesign(x, source, tell, force);
     const t0 = performance.now();
     const m = await meshOnMacPro({ ...x, naca }, tell);
     if (liveStop) throw new Error('stopped');
-    return computeHere(x, key, naca, source, { graphs: m.graphs }, m.mesh_s, t0, tell);
+    return computeHere(x, key, naca, source, { graphs: m.graphs }, m.mesh_s, t0, tell, force ? have : null);
   }
   // a grid section at a grid angle, at another Reynolds number: the 5 models here, on its saved mesh
-  async function browserDesign(x, source, tell = text => say(text)) {
+  // force: score it again here even if the table or the precomputed grid has it (a sweep's first pass in a visit)
+  async function browserDesign(x, source, tell = text => say(text), force = false) {
     const key = designKey(x.re, x.aoa, x.m, x.p, x.t), naca = nacaLabel(x.m, x.p, x.t);
     const have = st.designs.find(d => d.key === key && !d.error && d.cl != null);
-    if (have) { markSeen(have); return [have, false]; }
+    if (have && !force) { markSeen(have); return [have, false]; }
     const grid = gridRecord(x);
-    if (grid) return addDesign(grid, source);
+    if (grid && !force) return addDesign(grid, source);
     if (!savedMesh(x)) throw new Error(`${naca} at ${fmtG(x.aoa)}° has no saved mesh`);
-    return computeHere(x, key, naca, source, {}, 0, performance.now(), tell);
+    const into = grid ? addDesign(grid, source)[0] : have;   // the table's design, scored again in place
+    return computeHere(x, key, naca, source, {}, 0, performance.now(), tell, into);
   }
-  async function computeHere(x, key, naca, source, more, meshS, t0, tell) {
+  // into: a design of the table to score again, which keeps its number, source, origin and CFD check
+  async function computeHere(x, key, naca, source, more, meshS, t0, tell, into = null) {
     const rec = { key, naca, ...x, ...more };
     const res = await browserResult(rec, (f, msg) => tell(`${naca} at α ${fmtG(x.aoa)}°, Re ${fmtG(x.re / 1e6)} million: ${msg}`, f));
-    const d = { key, naca, m: x.m, p: x.p, t: x.t, re: x.re, aoa: x.aoa, id: st.nextId++, source, backend: 'static', computed: 'browser',
+    const d = { key, naca, m: x.m, p: x.p, t: x.t, re: x.re, aoa: x.aoa, id: into ? into.id : st.nextId++, source, backend: 'static', computed: 'browser',
                 created: new Date().toISOString().slice(0, 19), mesh_s: Math.round(meshS * 10) / 10, graphs: 4, graph_nodes: res.nodes,
                 _src: { kind: 'live', key } };
     for (const k of BROWSER_KEYS) if (res[k] !== undefined) d[k] = res[k];
@@ -784,6 +787,16 @@
     if (LIVE()) tell(`${naca}: drawing its pressure field on ${REMOTE}`);
     await liveSurfaceAndField(d, res._extra);
     d.seconds = Math.round((performance.now() - t0) / 100) / 10;
+    if (into && st.designs.includes(into)) {
+      const keep = { source: into.source, _src: into._src, cfd: into.cfd, accepted_run: into.accepted_run };
+      for (const k of Object.keys(into)) delete into[k];
+      Object.assign(into, d);
+      for (const [k, v] of Object.entries(keep)) if (v !== undefined) into[k] = v;
+      if (into.cfd) judge(into, st.settings.limits);
+      markSeen(into);
+      bump();
+      return [into, true];
+    }
     st.designs.push(d);
     markSeen(d);
     bump();
@@ -1045,7 +1058,7 @@
       for (let j = i; j < Math.min(plan.length, i + 6); j++) {
         const q = plan[j], k = meshKey(q);
         const x = { re: q.re, aoa: q.aoa, m: q.s.m, p: q.s.m === 0 ? 0 : q.s.p, t: q.s.t };
-        if (asked.has(k) || gridRecord(x) || savedMesh(x) || st.designs.some(d => d.key === designKey(x.re, x.aoa, x.m, x.p, x.t))) continue;
+        if (asked.has(k) || gridRecord(x) || savedMesh(x) || st.designs.some(d => d.key === designKey(x.re, x.aoa, x.m, x.p, x.t) && st.swept.has(d.id))) continue;
         asked.add(k);
         svc('/api/mesh', { aoa: x.aoa, m: x.m, p: x.p, t: x.t }).catch(() => {});
       }
@@ -1060,7 +1073,13 @@
         bump();
         const tell = (text, f) => { w.message = `${head}: ${text.replace(/^.*?million: /, '')}`; if (f != null) w.frac = f; say(text); };
         try {
-          const [, isNew] = where === 'remote' ? await liveDesign(x, 'sweep', false, tell) : await browserDesign(x, 'sweep', tell);
+          // the first time this visit sweeps the point, the 5 models score it again here (if this browser can run them),
+          // even if the precomputed grid or the table has it
+          const k = designKey(x.re, x.aoa, x.m, x.p, x.t);
+          const old = st.designs.find(d => d.key === k && !d.error && d.cl != null);
+          const again = !(old && st.swept.has(old.id)) && STATIC.canRunModel();
+          const [d, isNew] = where === 'remote' ? await liveDesign(x, 'sweep', again, tell) : await browserDesign(x, 'sweep', tell, again);
+          if (d && !d.error) st.swept.add(d.id);
           w.new += isNew ? 1 : 0;
         } catch (e) {
           if (e.message === 'stopped' || w.stop) break;
@@ -1100,7 +1119,7 @@
       re_range: RE_RANGE, aoa_range: AOA_RANGE,
       sweeps: st.sweeps, sweep_limits: { ...SWEEP, grid_re: g.re, grid_aoas: g.aoas, remote: LIVE() },
       opt_bounds: { m: [Math.min(...A.m), Math.max(...A.m)], p: [Math.min(...A.p), Math.max(...A.p)], t: [Math.min(...A.t), Math.max(...A.t)] },
-      designs: st.designs, now: Date.now() / 1000, dataset_n: D.dataset.length, session_ids: [...st.session],
+      designs: st.designs, now: Date.now() / 1000, dataset_n: D.dataset.length, session_ids: [...st.session], sweep_ids: [...st.swept],
     };
   }
   // the grid's flagged designs that no CFD-checked example covers yet (the page sorts them)
