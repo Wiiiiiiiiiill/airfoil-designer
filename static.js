@@ -293,10 +293,11 @@
   // earlier climb's path joins it: from there it would follow that climb (the steps are deterministic), so it ends where
   // that climb ended. From the best end, the climb goes on past the trusted designs (flagged neighbours allowed, never
   // outside the training ranges): candidates for a CFD check.
-  // Seeds: a Sobol sequence in 3 dimensions (Joe and Kuo's direction numbers) with a fixed random digital shift (the
-  // scramble, the same every run), mapped to grid indices; a section met twice is skipped, so the seeds are 16 sections.
+  // Seeds: a Sobol sequence in 3 dimensions (Joe and Kuo's direction numbers) with a random digital shift (the
+  // scramble), mapped to grid indices; a section met twice is skipped, so the seeds are 16 sections. Sample 1 has the
+  // shift every run so far used; sample k the k-th shift of the same generator, so each sample is new and repeatable.
   const GLOBAL_SEEDS = 16;
-  function sobol3(n) {
+  function sobol3(n, sample = 1) {
     const V = [[], [], []];
     for (let k = 0; k < 32; k++) V[0][k] = (2 ** (31 - k)) >>> 0;
     V[1][0] = 2 ** 31;
@@ -306,6 +307,7 @@
     let seed = 0;
     const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return (t ^ (t >>> 14)) >>> 0; };
+    for (let k = 1; k < sample; k++) { rnd(); rnd(); rnd(); }
     const shift = [rnd(), rnd(), rnd()], out = [];
     let x = [0, 0, 0];
     for (let i = 0; i < n; i++) {
@@ -316,7 +318,7 @@
     }
     return out;
   }
-  async function globalGrid(o, a) {
+  async function globalGrid(o, a, sample = 1) {
     const A = D.grid.axes, axes = [A.m, A.p, A.t], t0 = Date.now();
     const all = D.grid.designs.filter(d => d.aoa === a && d.ld != null && !d.error);
     const trusted = d => d && !d.flag && d.ld != null && !d.error;
@@ -324,7 +326,7 @@
     o.budget = all.length;
     // the seeds
     const seeds = [], seen = new Set();
-    for (const u of sobol3(4 * GLOBAL_SEEDS)) {
+    for (const u of sobol3(4 * GLOBAL_SEEDS, sample)) {
       const ix = u.map((v, k) => Math.min(axes[k].length - 1, Math.floor(v * axes[k].length)));
       const r = recAt(ix);
       if (!r || seen.has(r.key)) continue;
@@ -336,7 +338,8 @@
       const d = table(r);
       o.seeds.push({ id: d.id, naca: d.naca, ld: Math.round(d.ld * 100) / 100, trusted: trusted(d), n: i + 1 });
       o.evals = read.size;
-      o.message = `Global search over the grid: seed ${i + 1} of ${seeds.length}, ${d.naca}`;
+      o.message = `Global search over the grid (Sobol sample ${sample}): seed ${i + 1} of ${seeds.length}, ${d.naca}`;
+      o.progress = 0.25 * (i + 1) / seeds.length;
       bump(); await sleep(40);
     }
     // the best neighbour of a section that ok() accepts and that beats it (any L/D with beat false)
@@ -382,6 +385,7 @@
         Object.assign(c, { status: o.stop ? 'stopped' : 'converged', end_id: curD.id, reached_id: curD.id });
       }
       for (const id of c.escape ? c.path_ids.slice(1) : c.path_ids) if (!onPath.has(id)) onPath.set(id, ci);
+      o.progress = 0.25 + 0.7 * o.climbs.length / seeds.length;
       bump();
     }
     o.climb_now = null;
@@ -415,7 +419,7 @@
     const [bt, bf] = answers(o);
     const lost = o.climbs.filter(c => c.end_id == null).length, joined = done.filter(c => c.status === 'joined').length;
     const nFl = o.seeds.filter(s => !s.trusted).length;
-    o.message = (o.stop ? 'Stopped. ' : '') + `Global search over the precomputed grid at α ${a}°: ${seeds.length} seeds (a Sobol sequence over the grid), ` +
+    o.message = (o.stop ? 'Stopped. ' : '') + `Global search over the precomputed grid at α ${a}°: ${seeds.length} seeds (Sobol sample ${sample} over the grid), ` +
       `${nFl} of them flagged, and a climb from each over the grid, every step to the best neighbouring section that passes every check and beats it, ` +
       `read from the saved answers. ` + (o.groups.length ? `They ended at ${o.groups.length} section${o.groups.length === 1 ? '' : 's'}: ` +
       o.groups.map(g => `${g.naca} (L/D ${g.ld.toFixed(1)}): ${g.n} seed${g.n === 1 ? '' : 's'}`).join('; ') +
@@ -423,18 +427,93 @@
       (lost ? ` ${lost} flagged seed${lost === 1 ? '' : 's'} had no neighbour passing every check.` : '') +
       `${tail} ${answerText(bt, bf)} ${read.size} of the ${all.length} sections read, in ${mmss((Date.now() - t0) / 1000)}.`;
     o.evals = read.size;
+    if (!o.stop) o.progress = 1;
   }
 
-  async function optimise(budget, live, from, mode = 'local') {
+  // Local search, from the saved answers (Optimise): one climb of the global search's kind, from the Designer tab's
+  // section, each step to the best neighbouring grid section that passes every check and beats it, then on past the
+  // trusted designs. No model runs, so it is instant; Run it in your browser follows the gradient instead (below).
+  async function localGrid(o, a, from, note) {
+    const A = D.grid.axes, axes = [A.m, A.p, A.t], t0 = Date.now();
+    const all = D.grid.designs.filter(d => d.aoa === a && d.ld != null && !d.error);
+    const trusted = d => d && !d.flag && d.ld != null && !d.error;
+    const read = new Set(), recAt = ix => { const r = gridAt(ix, a); if (r && r.ld != null && !r.error) { read.add(r.key); return r; } return null; };
+    const neighbourBest = (r, ok, beat = true) => {
+      const [i, j, k] = gridIndex(r), js = A.m[i] === 0 ? axes[1].map((_, q) => q) : [j - 1, j, j + 1];
+      let best = null;
+      for (let di = -1; di <= 1; di++) for (const jj of js) for (let dk = -1; dk <= 1; dk++) {
+        const c = [i + di, jj, k + dk];
+        if (c.some((v, q) => v < 0 || v >= axes[q].length)) continue;
+        const n = recAt(c);
+        if (!n || n.key === r.key || !ok(n) || (beat && n.ld <= r.ld + 1e-9)) continue;
+        if (!best || n.ld > best.ld) best = n;
+      }
+      return best;
+    };
+    o.budget = all.length;
+    const table = r => { const [d] = addDesign(r, 'optimiser'); if (!o.tried_ids.includes(d.id)) o.tried_ids.push(d.id); return d; };
+    const r0 = recAt(gridIndex(from));
+    if (!r0) { o.message = `${note}${nacaName(from)} at ${a}° was not precomputed.`; return; }
+    let cur = r0, d0 = table(r0);
+    o.start_id = d0.id; o.path_ids = [d0.id]; o.evals = read.size;
+    const step = async (r, what) => {
+      const d = table(r); o.path_ids.push(d.id); cur = r; o.evals = read.size;
+      o.progress = Math.min(0.92, 0.1 + 0.12 * o.path_ids.length);
+      o.message = `Local search over the grid from ${d0.naca}: ${what} ${d.naca}, L/D ${d.ld.toFixed(1)}`;
+      bump(); await sleep(250);
+    };
+    o.message = `${note}Local search over the grid from ${d0.naca}, L/D ${d0.ld.toFixed(1)}`; o.progress = 0.1; bump(); await sleep(250);
+    let head = '';
+    if (!trusted(r0)) {
+      const e = neighbourBest(r0, trusted, false);
+      if (!e) {
+        o.message = `${note}${d0.naca} is flagged, and none of its neighbouring sections passes every check: start from a trusted design.`;
+        return;
+      }
+      o.escape = 'neighbour';
+      head = `${d0.naca} is flagged, so the climb first went to its best neighbour that passes every check, ${nacaName(e)}. `;
+      await step(e, 'first to the best trusted neighbour,');
+    }
+    for (;;) {
+      const n = neighbourBest(cur, trusted);
+      if (!n || o.stop) break;
+      await step(n, 'now at');
+    }
+    const best = st.designs.find(d => d.id === o.path_ids[o.path_ids.length - 1]);
+    best.accepted_run = o.run; o.best_id = best.id;
+    const pathTo = o.path_ids.length;
+    let tail = '';
+    if (!o.stop) {                       // past the trusted designs, from the best trusted one
+      o.explore_at = pathTo;
+      for (;;) {
+        const n = neighbourBest(cur, explorable);
+        if (!n || o.stop) break;
+        await step(n, 'past the trusted designs, at');
+      }
+      const end = st.designs.find(d => d.id === o.path_ids[o.path_ids.length - 1]);
+      tail = end.id === best.id ? ' Past the trusted designs, no neighbouring section was better.'
+        : ` Past the trusted designs the climb reached ${end.naca}, L/D ${end.ld.toFixed(1)}${end.flag ? ' (flagged)' : ''}.`;
+    }
+    const [bt, bf] = answers(o), names = o.path_ids.map(id => st.designs.find(d => d.id === id).naca);
+    const nSteps = pathTo - 1;
+    o.message = (o.stop ? 'Stopped. ' : '') + note + head + `Local search over the precomputed grid at α ${a}°, from ${d0.naca}: ` +
+      `${nSteps} step${nSteps === 1 ? '' : 's'}, each to the best neighbouring section that passes every check and beats it, read from the saved answers. ` +
+      (o.stop ? `Best so far: ${best.naca}, L/D ${best.ld.toFixed(1)}.` : `Converged at ${best.naca}, L/D ${best.ld.toFixed(1)}: no neighbouring section is better and trusted.`) +
+      `${tail} ${answerText(bt, bf)} Path: ${names.join(' → ')}; ${read.size} of the ${all.length} sections read, in ${mmss((Date.now() - t0) / 1000)}.`;
+    if (!o.stop) o.progress = 1;
+  }
+
+  async function optimise(budget, live, from, mode = 'local', sample = 1) {
     const o = st.optimiser, a = st.settings.aoa;
     Object.assign(o, { running: true, evals: 0, budget, stop: false, message: 'Starting', start_id: null, best_id: null,
                        run: o.run + 1, live: !!live, frac: 0, started: Date.now(), reused: 0, finished: 0, phase: '', grad: null,
                        path_ids: [], tried_ids: [], escape: null, mode, best_flagged_id: null, explore_at: null, starts: [],
-                       seeds: [], climbs: [], groups: [], win_climb: null, climb_now: null });
+                       seeds: [], climbs: [], groups: [], win_climb: null, climb_now: null, progress: null,
+                       sample: mode === 'global' ? sample : null });
     bump();
     if (mode === 'global') {
       st.status = { text: 'Optimiser: climbs over the precomputed grid', since: Date.now() / 1000, busy: true }; bump();
-      try { await globalGrid(o, a); } catch (e) { o.message = `The global search failed: ${e.message}`; }
+      try { await globalGrid(o, a, sample); } catch (e) { o.message = `The global search failed: ${e.message}`; }
       o.running = false;
       o.climb_now = null;
       st.status = { text: 'Optimiser finished (global search over the grid)', since: Date.now() / 1000, busy: false };
@@ -453,6 +532,14 @@
       from = on;
     } else {
       from = here.length ? here.reduce((b, d) => (d.ld > b.ld ? d : b)) : { m: 2, p: 4, t: 12 };
+    }
+    if (!live) {                         // Optimise: the saved answers only, no model runs
+      st.status = { text: 'Optimiser: a climb over the precomputed grid', since: Date.now() / 1000, busy: true }; bump();
+      try { await localGrid(o, a, from, note); } catch (e) { o.message = `The local search failed: ${e.message}`; }
+      o.running = false;
+      st.status = { text: 'Optimiser finished (local search over the grid)', since: Date.now() / 1000, busy: false };
+      bump();
+      return;
     }
     const start = gridIndex(from);
     const fallback = s => {
@@ -1090,11 +1177,11 @@
       if (browserBusy) return fail('The model is already running in your browser.');
       const mode = body.mode === 'global' ? 'global' : 'local';
       if (mode === 'global' && body.live) return fail('The global search reads the saved answers: run it without the browser.');
-      if (mode === 'local' && !STATIC.canRunModel()) return fail('The optimiser needs the model files, which this copy of the site does not have.');
+      if (mode === 'local' && body.live && !STATIC.canRunModel()) return fail('Running it in your browser needs the model files, which this copy of the site does not have.');
       if (LIVE() && (st.settings.re !== D.grid.re || !D.grid.aoas.includes(st.settings.aoa)))
         return fail(`The optimiser searches the precomputed grid at Re ${fmtG(D.grid.re / 1e6)} million and α ${D.grid.aoas.join(', ')}°: set those conditions first.`);
       if (liveBusy) return fail('Wait for the estimate or sweep under way to finish.');
-      optimise(Math.max(1, +body.budget || 30), !!body.live, body.start, mode);
+      optimise(Math.max(1, +body.budget || 30), !!body.live, body.start, mode, Math.max(1, Math.round(+body.sample || 1)));
       return json({ ok: true });
     }
     if (path === '/api/stop') {

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.10">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.12">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -67,6 +67,7 @@
              border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; box-shadow: 0 6px 20px rgba(0,0,0,.08);
              display: grid; gap: 6px; font-size: 13px; }
   .dspanel .near input { width: 52px; }
+  .dspanel .dshead { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-top: 2px; }
   @container (max-width: 700px) {
     .tabs .tab .tl { display: none; } .tabs .tab .ts { display: inline; }
     .tabs .tab { padding: 8px 9px 9px; }
@@ -204,6 +205,8 @@
   .staticnote summary { cursor: pointer; }
   .staticnote details[open] summary { margin-bottom: 4px; }
   .staticnote p { margin: 6px 0 0; }
+  .staticnote ul { margin: 4px 0 0; padding-left: 18px; }
+  .staticnote li { margin: 3px 0; }
   .flaglist { overflow: auto; max-height: 340px; margin-top: 6px; }
   .flaglist table.mini th { position: sticky; top: 0; background: var(--card); z-index: 1; cursor: pointer; white-space: nowrap; }
   .flaglist table.mini th.nosort { cursor: default; }
@@ -243,10 +246,11 @@
   .optlist .optmark.sw { color: var(--muted); }
   .optlist tr.optsep td { font-size: 11.5px; color: var(--muted); text-align: left; padding-top: 7px; border-bottom: 1px solid var(--line, #e6e4de); cursor: default; }
 
-  @media (max-height: 520px) and (min-width: 601px) {
+  @media (max-height: 520px) and (min-width: 601px) {      /* a short screen: a phone held sideways, a small window */
     header { position: static; padding: 8px 16px; gap: 8px 14px; }
-    footer { position: static; }
-    main { padding: 10px 12px 16px; gap: 12px; }
+    footer { padding: 5px max(12px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+             font-size: 12px; }           /* stays at the bottom, slimmer, clear of the notch */
+    main { padding: 10px 12px 44px; gap: 12px; }
     .card { padding: 10px 12px; }
     .card h2 { margin-bottom: 6px; }
     #preview { max-height: 78px; }
@@ -362,10 +366,16 @@
             <input id="optPar" type="number" min="1" max="8" step="1" value="4" style="width:44px"> at a time</span>
           <span class="sub" id="eta"></span>
         </div>
+        <div class="row" id="sampleRow" style="margin-top:10px;display:none"
+          title="Which Sobol sample gives the 16 seeds: the same sample gives the same seeds, each new sample new ones. After a global search it moves on to the next">
+          Seeds: Sobol sample <input id="optSample" type="number" min="1" step="1" value="1" style="width:54px">
+          <span class="sub" id="sampleNote"></span>
+        </div>
         <div class="row" style="margin-top:10px">
           <button class="primary" id="optimise">Optimise lift/drag ratio</button>
           <button id="optBrowser" hidden title="The same search, with every step computed by the 5 models here, in your browser, instead of read from the saved answers">Run it in your browser</button>
           <button id="stop">Stop</button>
+          <button id="optRunToggle" hidden title="Show or hide the optimiser's designs and the last run's path, climbs and seeds on the lift/drag plot (also under Filter)">Hide the last run</button>
         </div>
         <div class="progress"><div id="bar"></div></div>
         <div class="sub" id="optMsg"></div>
@@ -442,7 +452,11 @@
         </select>
         <details class="dsmore"><summary class="sub">Filter</summary>
           <div class="dspanel">
-            <label title="Designs the trust check flagged and the CFD checks of designs (the crosses). Unticked, the plot hides them, except the optimiser's last run, the best design here and the one selected; the table keeps them all"><input type="checkbox" id="dsChecks" checked> flagged designs and CFD checks</label>
+            <span class="dshead">Designs</span>
+            <label title="Designs the trust check flagged (red circles). Hidden, except the optimiser's last run, the best design and the one selected; the table keeps them all"><input type="checkbox" id="dsFlagged"> flagged designs</label>
+            <label title="The CFD checks of designs (black crosses), each linked to its design. Hidden, except the selected design's; the CFD checks tab keeps them all"><input type="checkbox" id="dsChecks"> CFD checks of designs</label>
+            <label title="The optimiser's designs, and the last run's path, climbs and seeds"><input type="checkbox" id="dsRuns" checked> optimisation runs</label>
+            <span class="dshead">CFD runs behind the model</span>
             <label><input type="checkbox" id="dsTrain" checked> training</label>
             <label><input type="checkbox" id="dsVal" checked> validation</label>
             <label><input type="checkbox" id="dsAll"> any conditions</label>
@@ -604,8 +618,8 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=dd080871b2"></script>
-<script src="static.js?v=dd080871b2"></script>
+<script src="gnn.js?v=ac72497c51"></script>
+<script src="static.js?v=ac72497c51"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -860,13 +874,15 @@ function renderPlot() {
   const gridDot = d => d.source === 'grid' && d.id !== selectedId && cfdOf(d).state !== 'done';   // the Mac app's Sobol grid
   const keep = plotKeep(), shown = S.designs.filter(d => here(d) && !d.error && !gridDot(d));
   const pts = shown.filter(d => !plotHidden(d, keep)), nHid = shown.length - pts.length;
+  const nChk = pts.filter(d => cfdOf(d).state === 'done' && cfdOf(d).ref_cl != null && !crossShown(d)).length;
   const dsPts = dsVisible();
   const gridPts = window.STATIC ? ($('#gridAll') && $('#gridAll').checked ? STATIC.gridAt(S.settings.aoa).filter(r => !STATIC.isOnTable(r)) : [])
     : S.designs.filter(d => here(d) && !d.error && d.ld != null && gridDot(d));
   $('#plotTitle').textContent = `Lift against drag at Re ${(S.settings.re / 1e6).toFixed(2)} million, α ${S.settings.aoa}°`;
   const nTr = dsPts.filter(c => roleGroup(c.role) === 'train').length, nVa = dsPts.filter(c => c.role === 'val').length;
   const nOt = dsPts.length - nTr - nVa;
-  const hidNote = nHid ? ` ${nHid} flagged or CFD-checked design${nHid === 1 ? ' is' : 's are'} hidden (Filter).` : '';
+  const hidBits = [nHid && `${nHid} design${nHid === 1 ? '' : 's'}`, nChk && `${nChk} CFD check${nChk === 1 ? '' : 's'}`].filter(Boolean);
+  const hidNote = hidBits.length ? ` Hidden: ${hidBits.join(' and ')} (Filter).` : '';
   $('#dsNote').textContent = (!DS.length ? (S.dataset_n === 0 && S.backend.ready ? 'No CFD runs found in airfrans_data/npy_cache.' : '')
     : !dsPts.length ? '' : `${dsPts.length} CFD runs (${[[nTr, 'training'], [nVa, 'validation'], [nOt, 'other']].filter(x => x[0]).map(x => x[0] + ' ' + x[1]).join(', ')}), ` +
       ($('#dsAll').checked ? 'at any conditions' : `within ±${+$('#dsDa').value}° and ±${+$('#dsDre').value} million`) +
@@ -875,14 +891,14 @@ function renderPlot() {
   if (!pts.length && !dsPts.length && !gridPts.length) {
     const hidden = window.STATIC && $('#gridAll') && !$('#gridAll').checked;
     svg.append(el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': W < 560 ? 12 : 15 },
-      nHid ? `The ${nHid} design${nHid === 1 ? '' : 's'} here ${nHid === 1 ? 'is' : 'are'} flagged or checked in CFD, so hidden: tick them under Filter.`
+      nHid ? `The ${nHid} design${nHid === 1 ? '' : 's'} here ${nHid === 1 ? 'is' : 'are'} hidden: show ${nHid === 1 ? 'it' : 'them'} under Filter.`
         : hidden ? 'Nothing here yet: start the optimiser, or show the precomputed designs (Filter).'
         : 'No designs at these conditions yet: estimate one, or start the optimiser.'));
     ldMap = null; zoomButtons();
     return;
   }
   // axes fitted to the data (the origin is usually far away: drag varies little, lift a lot)
-  const withCfd = pts.filter(d => cfdOf(d).state === 'done' && cfdOf(d).ref_cl != null);
+  const withCfd = pts.filter(d => cfdOf(d).state === 'done' && cfdOf(d).ref_cl != null && crossShown(d));
   const xs = pts.map(d => d.cd_counts).concat(withCfd.map(d => 1e4 * d.cfd.ref_cd), dsPts.map(c => 1e4 * c.cd), gridPts.map(r => r.cd_counts));
   const ys = pts.map(d => d.cl).concat(withCfd.map(d => d.cfd.ref_cl), dsPts.map(c => c.cl), gridPts.map(r => r.cl));
   let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
@@ -1000,7 +1016,7 @@ function renderPlot() {
     links.set(d.id, line);
   }
   // global search: every other climb, thin, under the main path (the best climb, or the one under way); hover names it
-  const glob = globalRun(), byId = new Map(S.designs.map(d => [d.id, d]));
+  const glob = shownRun(), byId = new Map(S.designs.map(d => [d.id, d]));
   glob.climbs.forEach((c, ci) => {
     if (ci === glob.main) return;
     const ds = (c.path_ids || []).map(id => byId.get(id)).filter(d => d && here(d) && !d.error && d.ld != null);
@@ -1021,7 +1037,7 @@ function renderPlot() {
     svg.append(gC);
   });
   // the optimiser's path: an arrow from each design to the next it moved to, numbered by step
-  const path = optPathDesigns(), radius = d => (best && d.id === best.id ? 7.5 : d.source === 'sensitivity' ? 4.5 : 5.5);
+  const path = shownPath(), radius = d => (best && d.id === best.id ? 7.5 : d.source === 'sensitivity' ? 4.5 : 5.5);
   const stepMarks = [];
   for (let i = 1; i < path.length; i++) {
     const a = path[i - 1], b = path[i], ax = X(a.cd_counts), ay = Y(a.cl), bx = X(b.cd_counts), by = Y(b.cl);
@@ -1251,8 +1267,29 @@ $('#zFit').onclick = () => setView(null);
   const pinchEnd = ev => { if (!ev.touches || ev.touches.length < 2) pinch = null; };
   svg.addEventListener('touchend', pinchEnd);
   svg.addEventListener('touchcancel', pinchEnd);
-  for (const g of ['gesturestart', 'gesturechange', 'gestureend']) svg.addEventListener(g, ev => ev.preventDefault(), { passive: false });
+  // A trackpad pinch: Safari (and the Mac app's window, when Safari opens it) sends gesture events with the
+  // scale since the pinch began; a touch pinch also sends them on an iPhone or iPad, but there the touch events
+  // above zoom, so these only stop the page zooming. Chrome and Firefox send ctrl + wheel events instead (below).
+  let gest = null;
+  svg.addEventListener('gesturestart', ev => {
+    ev.preventDefault();
+    if (pinch || !ldMap) return;
+    const p = plotPoint(ev);
+    if (!p.inside) return;
+    gest = { p, view: { x0: ldMap.x0, x1: ldMap.x1, y0: ldMap.y0, y1: ldMap.y1 } };
+    $('#tip').style.display = 'none';
+  }, { passive: false });
+  svg.addEventListener('gesturechange', ev => {
+    ev.preventDefault();
+    if (!gest || pinch) return;
+    const k = Math.min(6, Math.max(1 / 6, 1 / (ev.scale || 1))), v = gest.view, p = gest.p;   // above 1 zooms out
+    const view = { x0: p.x - (p.x - v.x0) * k, x1: p.x + (v.x1 - p.x) * k, y0: p.y - (p.y - v.y0) * k, y1: p.y + (v.y1 - p.y) * k };
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => setView(view));
+  }, { passive: false });
+  svg.addEventListener('gestureend', ev => { ev.preventDefault(); gest = null; }, { passive: false });
   svg.addEventListener('wheel', ev => {             // pinch on a trackpad arrives as a wheel event with ctrlKey
+    if (gest) { ev.preventDefault(); return; }      // Safari's pinch is handled by its gesture events
     if (!ldMap || !(ev.ctrlKey || ev.metaKey)) return;
     const p = plotPoint(ev);
     if (!p.inside) return;
@@ -1597,18 +1634,41 @@ function legendHtml(items) {
     return `<span class="lg">${svg.outerHTML}${label}</span>`;
   }).join('');
 }
-['dsTrain', 'dsVal', 'dsAll', 'dsDa', 'dsDre', 'dsChecks'].forEach(id => $('#' + id).addEventListener('input', () => S && renderPlot()));
-// the plot's designs: flagged ones and those checked in CFD can be hidden (Filter), but never the optimiser's last run
-// (its path, the designs it tried, the global search's seeds and climbs), the best design here or the one selected
-function plotHidden(d, keep) { return !$('#dsChecks').checked && (d.flag || cfdOf(d).state === 'done') && !keep.has(d.id); }
+['dsTrain', 'dsVal', 'dsAll', 'dsDa', 'dsDre'].forEach(id => $('#' + id).addEventListener('input', () => S && renderPlot()));
+// What the plot shows besides your designs (Filter): flagged designs and the CFD checks of designs are hidden at first,
+// the optimisation runs shown; the choice is remembered in this browser. Hidden flagged designs never include the
+// optimiser's last run (its path, the global search's seeds and climbs, while shown), the best design or the one selected.
+const PLOT_TOGGLES = { dsFlagged: false, dsChecks: false, dsRuns: true };
+for (const [id, def] of Object.entries(PLOT_TOGGLES)) {
+  let v = def;
+  try { const m = localStorage.getItem('airfoilPlot.' + id); if (m != null) v = m === '1'; } catch (e) { /* no storage */ }
+  $('#' + id).checked = v;
+  $('#' + id).addEventListener('input', () => {
+    try { localStorage.setItem('airfoilPlot.' + id, $('#' + id).checked ? '1' : '0'); } catch (e) { /* no storage */ }
+    if (S) { renderPlot(); renderOptRunToggle(); }
+  });
+}
+const runsShown = () => $('#dsRuns').checked;
+function setRunsShown(v) {
+  $('#dsRuns').checked = v;
+  try { localStorage.setItem('airfoilPlot.dsRuns', v ? '1' : '0'); } catch (e) { /* no storage */ }
+  if (S) { renderPlot(); renderOptRunToggle(); }
+}
+const NO_RUN = { seeds: [], climbs: [], groups: [], main: null };
+const shownRun = () => (runsShown() ? globalRun() : NO_RUN);             // the last global search, if shown
+const shownPath = () => (runsShown() ? optPathDesigns() : []);           // the optimiser's numbered path, if shown
 function plotKeep() {
-  const glob = globalRun(), best = bestHere(), ids = new Set([selectedId, best && best.id]);
-  for (const d of optRunDesigns()) ids.add(d.id);
-  for (const d of optPathDesigns()) ids.add(d.id);
+  const glob = shownRun(), best = bestHere(), ids = new Set([selectedId, best && best.id]);
+  for (const d of shownPath()) ids.add(d.id);
   for (const sd of glob.seeds) ids.add(sd.id);
   for (const c of glob.climbs) for (const id of c.path_ids || []) ids.add(id);
   return ids;
 }
+function plotHidden(d, keep) {
+  if (keep.has(d.id)) return false;
+  return (!runsShown() && d.source === 'optimiser') || (!$('#dsFlagged').checked && !!d.flag);
+}
+const crossShown = d => $('#dsChecks').checked || d.id === selectedId;
 const DS_MODES = { near: [1, 1, 0], trval: [1, 1, 1], none: [0, 0, 0] };
 const DS_BOXES = ['dsTrain', 'dsVal', 'dsAll'];
 function syncDsMode() {
@@ -1904,45 +1964,60 @@ function staticSetup() {
   const sections = `${g.designs.length} NACA 4-digit sections (camber ${A.m[0]}–${A.m[A.m.length - 1]}%, camber position
     ${A.p[0]}–${A.p[A.p.length - 1]} tenths, thickness ${A.t.join(', ')}%) at ${reText} and α ${g.aoas.join(', ')}°`;
   const fixedGraphs = gr ? `${gr.count} graphs of ${gr.nodes.toLocaleString('en')} mesh nodes` : '';
-  const connText = conn ? `<p><b>Connected to remote compute.</b> In the Sweeps tab, <b>Run on remote compute</b> also sweeps other
-    angles and sections: the remote compute server meshes each new angle with the same tools as the training data (about a minute;
-    the mesh does not depend on Re), and the 5 models then run in your browser on it, with the trust check. <b>Check it in CFD</b>
-    queues a real OpenFOAM run on the remote compute server (about 30 minutes, one at a time; everyone using this page sees the same
-    queue and verdicts).</p>`
-    : svcInfo.url ? `<p>The remote compute server, which meshes other angles for the sweeps and runs CFD checks for this page, is not
-    answering right now (${escapeHtml(svcInfo.error || 'no answer')}), so sweeps run in your browser on the precomputed meshes only.
-    Reload the page later to try again.</p>` : '';
-  note.innerHTML = `<details open><summary><b>About this web version:</b> ` +
-    (live ? 'the meshes were made in advance, and the surrogate can run in your browser. Nothing runs on a server.'
-      : 'the surrogate\'s answers were computed in advance. Nothing runs on a server.') + `</summary><p>` +
-    (live ? `Making a CFD mesh needs the full app's tools, which a browser cannot run, so the meshes of ${sections} were made
-    in advance on a Mac${gr ? ` and saved as ${fixedGraphs} each` : ''}. The answers of the 5 models on those graphs were saved
-    too, so a design shows up at once. <b>Run it in your browser</b>, under the profile, runs the 5 models again on the
-    section's saved mesh, on your device, with the trust check, and compares with the saved answer. The Sweeps tab sweeps
-    those sections over the precomputed angles, and over Reynolds numbers on the same saved meshes (the mesh does not depend
-    on Re: your browser runs the 5 models at each one). The optimiser steps along the surrogate's gradient, which your
-    browser computes by differentiating the 5 models; its own Run it in your browser button computes the designs here too.`
-      : `The GNN surrogate's answers were computed in advance for ${sections}.`) +
-    ' The designer steps through the grid\'s sections and angles only; the optimiser searches the same grid.' +
-    ' The CFD checks and CFD runs shown are real.' +
-    (gr ? ` The desktop app uses every node of the mesh rather than ${fixedGraphs}, so its numbers can differ slightly.` : '') + '</p><p>' +
-    (one ? `Here most sections keep attached flow, but thick or strongly cambered ones start to separate at the trailing edge` +
+  // About this web version: what is precomputed, what runs in the browser, what needs remote compute; then each in detail
+  const nSec = Math.round(g.designs.length / g.aoas.length), angles = `${g.aoas.join(', ')}°`;
+  const remoteState = conn ? '<b>connected</b> now' : svcInfo.url ? `<b>not answering</b> right now (${escapeHtml(svcInfo.error || 'no answer')}): reload the page later`
+    : '<b>not set up</b> for this copy of the page';
+  note.innerHTML = `<details open><summary><b>About this web version:</b> answers precomputed, the model in your browser,
+    meshing and CFD on remote compute</summary>
+    <p>Three things happen in three places:</p>
+    <ul>
+      <li><b>Precomputed, read at once:</b> the surrogate's answers for ${g.designs.length} designs. The designer, the optimiser
+        (local and global) and the sweeps' lift curve read them directly; no model runs.</li>
+      <li><b>In your browser:</b> ${live ? `the GNN surrogate itself, its 5 models, on the saved meshes: <b>Run it in your browser</b>
+        in the Designer and Optimiser tabs, and the Reynolds sweeps.` : 'nothing: this copy of the site was published without the model files.'}</li>
+      <li><b>On remote compute only:</b> making a new mesh (another angle or section) and running CFD, which need OpenFOAM.
+        Remote compute is ${remoteState}.</li>
+    </ul>
+    <p><b>Precomputed answers.</b> ${nSec} NACA 4-digit sections (camber ${A.m[0]}–${A.m[A.m.length - 1]}%, camber position
+    ${A.p[0]}–${A.p[A.p.length - 1]} tenths, thickness ${A.t.join(', ')}%) at ${reText} and α ${angles}. Each was meshed in
+    advance with the training data's tools, the 5 models were run on it, and their answer was saved with its trust check. The
+    designer steps through these sections and angles only, so every design shows up at once. <b>Optimise</b> climbs over the
+    saved answers in a few seconds: <i>local</i> from the Designer tab's section, <i>global</i> from 16 Sobol seeds, each step to
+    the best neighbouring section that passes every check. The sweeps' lift curve at ${reText} reads them too.</p>` +
+    (live ? `<p><b>The model in your browser.</b> The site also holds the 5 models' weights (about 4 MB) and each section's
+    mesh, saved as ${gr ? fixedGraphs : 'fixed graphs'} (about 0.8 MB a section, downloaded when needed). <b>Run it in your
+    browser</b>, under the profile, runs the 5 models on that mesh on your device, with the trust check, and compares with the
+    saved answer. In the Optimiser tab, <b>Run it in your browser</b> follows the surrogate's gradient instead, which your browser
+    computes by differentiating the 5 models (from tens of seconds to a few minutes a step). A Reynolds sweep runs the models at
+    each other Reynolds number on the same saved mesh, since the mesh does not depend on Re (10 to 60 s a point, depending on the
+    device). The desktop app uses every node of the mesh rather than ${gr ? fixedGraphs : 'fixed graphs'}, so its numbers can
+    differ slightly.</p>` : '') +
+    `<p><b>Remote compute.</b> A browser cannot run OpenFOAM, so new meshes and CFD runs go to the remote compute server,
+    when the page is connected to it. In the Sweeps tab, <b>Run on remote compute</b> sweeps other angles and sections: the
+    server meshes each new angle with the same tools as the training data (about a minute), and the 5 models then run in your
+    browser on it. <b>Check it in CFD</b> queues a real OpenFOAM run there (about 30 minutes, one at a time; everyone using this
+    page sees the same queue and verdicts). Remote compute is ${remoteState}. The CFD runs shown on this page, those behind the
+    model and the CFD checks of designs, are real OpenFOAM runs.</p>` +
+    (one ? `<p>Here most sections keep attached flow, but thick or strongly cambered ones start to separate at the trailing edge` +
     (g.train_near ? `. The model learned from ${g.train_total ? g.train_total + ' ' : ''}CFD runs spread over all angles and Reynolds numbers, ` +
       `${g.train_near[String(g.aoas[0])]} of them within 2° and 0.5 million of this point` : '') +
-    `: where the flow changes character it is less sure, the trust check flags those sections, and the CFD checks tab shows which flags were right.`
-      : g.aoas.some(a => a >= 12) ? 'From about 10° the flow starts to separate at the trailing edge, so the trust check flags more and more sections as the angle rises.' : '') +
-    `</p>${connText}</details>`;
+    `: where the flow changes character it is less sure, the trust check flags those sections, and the CFD checks tab shows which flags were right.</p>`
+      : g.aoas.some(x => x >= 12) ? '<p>From about 10° the flow starts to separate at the trailing edge, so the trust check flags more and more sections as the angle rises.</p>' : '') +
+    `</details>`;
   $('main').append(note);       // at the bottom: the page opens on the designer itself
   if (live) {
     $('#browserRun').hidden = false;
     $('#browserRun').onclick = browserRun;
   }
   const opt = $('#optIntro');
-  if (opt) opt.textContent += live ? ' Here its steps land on the precomputed grid, and your browser computes each gradient: forward-mode'
-    + ' differentiation of the 5 models, about 4 times the work of one design, so from tens of seconds to a few minutes a step.'
-    + ' Optimise reads the designs from the saved answers; Run it in your browser computes them here too, then checks that the'
-    + ' search takes the same path with the saved answers.' : ' Here it needs the model files, which this copy of the site does not have.';
-  if (live) $('#optBrowser').hidden = false; else $('#optimise').disabled = true;
+  if (opt) opt.textContent += ' In this web version, Optimise reads the saved answers and takes a few seconds: local climbs from the'
+    + ' Designer tab\'s section over the precomputed grid, each step to the best neighbouring section (one grid step in camber,'
+    + ' position or thickness) that passes every check and beats it, then on past the trusted designs; global does the same from'
+    + ' 16 Sobol seeds.' + (live ? ' Run it in your browser (local) follows the surrogate\'s gradient instead, as described above:'
+    + ' your browser differentiates the 5 models, about 4 times the work of one design, so from tens of seconds to a few minutes a'
+    + ' step, computes each design too, then checks that the search takes the same path with the saved answers.' : '');
+  if (live) $('#optBrowser').hidden = false;
   const csvLink = document.querySelector('a[href="/api/designs.csv"]');
   csvLink.querySelector('button').textContent = 'Copy table as CSV';
   csvLink.addEventListener('click', ev => { ev.preventDefault(); STATIC.csv(); });
@@ -1950,7 +2025,7 @@ function staticSetup() {
   lab.innerHTML = '<input type="checkbox" id="gridAll"> show all precomputed designs';
   lab.title = 'The 180 sections precomputed at this angle, flagged ones in red. Hidden by default: the plot shows the CFD runs, '
     + 'your designs and the optimiser\'s seeds and climbs';
-  $('.dspanel').prepend(lab);
+  $('#dsRuns').parentElement.after(lab);
   $('#gridAll').addEventListener('input', () => renderPlot());
   document.querySelector('.row.limits').style.display = 'none';
   // the Sweeps tab: in this browser on the precomputed meshes, or on the remote compute server
@@ -1976,13 +2051,13 @@ function ldLegend(pts, dsPts, gridPts = []) {
   if (has(d => !d.flag && d.source === 'optimiser' && !(best && d.id === best.id))) items.push(['circle', '#9cc0f0', '#2a6fdb', 'optimiser']);
   if (has(d => !d.flag && d.source === 'sensitivity')) items.push(['circle', '#e3e2dc', '#8f8d87', 'sensitivity runs (earlier)']);
   if (best) items.push(['circle', '#2a6fdb', '#1d55b0', 'best trusted']);
-  const glob = globalRun();
-  if (optPathDesigns().length > 1) items.push(['path', 'none', '#2a6fdb', glob.climbs.length ? (S.optimiser.running ? 'climb under way, by step'
+  const glob = shownRun();
+  if (shownPath().length > 1) items.push(['path', 'none', '#2a6fdb', glob.climbs.length ? (S.optimiser.running ? 'climb under way, by step'
     : 'best climb, by step') : "optimiser's path, by step"]);
   if (glob.climbs.some((c, i) => i !== glob.main && (c.path_ids || []).length > 1)) items.push(['climb', 'none', CLIMB_COLOR, 'other climbs']);
   if (glob.seeds.length) items.push(['seed', 'none', '#55534d', `Sobol seed${glob.seeds.some(x => !x.trusted) ? ' (red: flagged)' : ''}`]);
   if (has(d => d.flag)) items.push(['circle', '#ffffff', '#c2413b', 'flagged']);
-  if (has(d => cfdOf(d).state === 'done')) items.push(['cross', 'none', '#1c1c1a', "CFD check of a design"]);
+  if (has(d => cfdOf(d).state === 'done' && crossShown(d))) items.push(['cross', 'none', '#1c1c1a', "CFD check of a design"]);
   const roles = new Set(dsPts.map(c => c.role));
   if (roles.has('train') || roles.has('extra')) items.push(['square', ROLE.train.fill, ROLE.train.stroke, 'CFD run, training']);
   if (roles.has('val')) items.push(['diamond', ROLE.val.fill, ROLE.val.stroke, 'CFD run, validation']);
@@ -3345,7 +3420,7 @@ function renderStatus() {
   renderCfdFoot();
   $('#evaluate').disabled = !b.ready || busy;
   const brBusy = window.STATIC && STATIC.browserBusy && STATIC.browserBusy();
-  $('#optimise').disabled = !b.ready || busy || brBusy || (b.kind === 'static' && !STATIC.canRunModel() && $('#optMode').value !== 'global');
+  $('#optimise').disabled = !b.ready || busy || brBusy;
   $('#optBrowser').disabled = !b.ready || busy || brBusy;
   if (!$('#browserRun').hidden) $('#browserRun').disabled = !!(o.running || brBusy);
   $('#stop').disabled = !o.running;
@@ -3354,7 +3429,10 @@ function renderStatus() {
     $('#evalHint').textContent = !b.ready ? '' : st.evaluating && !o.running && !S.sensitivity.running && !sw.running ? 'Running…' : '';
   renderSweepStatus(busy);
   const inBrowser = o.running && b.kind === 'static' && o.phase;
-  $('#bar').style.width = inBrowser ? `${(100 * (o.frac || 0)).toFixed(1)}%` : o.budget ? `${Math.min(100, 100 * o.evals / o.budget)}%` : '0';
+  const ended = !o.running && o.run > 0 && o.message && !/^Stopped/.test(o.message) && !/failed/.test(o.message);
+  $('#bar').style.width = ended ? '100%' : inBrowser ? `${(100 * (o.frac || 0)).toFixed(1)}%`
+    : o.progress != null ? `${(100 * o.progress).toFixed(1)}%` : o.budget ? `${Math.min(100, 100 * o.evals / o.budget)}%` : '0';
+  renderSampleNote(); renderOptRunToggle();
   setHTML($('#optMsg'), !o.message ? '' : (inBrowser
     ? `<b>In your browser: ${escapeHtml(o.phase)}, ${Math.round(100 * (o.frac || 0))}%</b> (${Math.round(Date.now() / 1000 - o.started / 1000)} s so far, ${o.evals} design${o.evals === 1 ? '' : 's'}).<br>`
     : o.running ? `${o.evals} of ${o.budget} ${window.STATIC && o.mode === 'global' ? 'grid sections read' : 'new designs'}. ` : '') + escapeHtml(o.message));
@@ -3396,6 +3474,7 @@ $('#optMode').onchange = () => {
   if (!g && +b.value === gb) b.value = 30;
   $('#optBrowser').style.display = g ? 'none' : '';
   $('#budgetRow').style.display = g && window.STATIC ? 'none' : '';   // the web version's grid climbs read saved answers
+  $('#sampleRow').style.display = g ? '' : 'none';
   $('#parRow').style.display = g && !window.STATIC ? '' : 'none';
   const gs = (S && S.global_search) || {};
   if (gs.parallel_max) $('#optPar').max = gs.parallel_max;
@@ -3403,8 +3482,34 @@ $('#optMode').onchange = () => {
   if (S) { renderOptStart(); renderStatus(); }
 };
 $('#optimise').onclick = async () => {
-  try { await api('/api/optimise', { budget: +$('#budget').value, start: params(), mode: $('#optMode').value, parallel: +$('#optPar').value }); } catch (e) { say(e.message); }
+  try {
+    await api('/api/optimise', { budget: +$('#budget').value, start: params(), mode: $('#optMode').value, parallel: +$('#optPar').value,
+                                 sample: Math.max(1, Math.round(+$('#optSample').value || 1)) });
+    if (!runsShown()) setRunsShown(true);          // a new run is shown
+  } catch (e) { say(e.message); }
 };
+$('#optRunToggle').onclick = () => setRunsShown(!runsShown());
+$('#optSample').addEventListener('input', () => { $('#optSample').dataset.touched = '1'; renderSampleNote(); });
+// the next global search takes a new Sobol sample: the one after the last run's, unless you chose one
+let sampleSeen = null;
+function renderSampleNote() {
+  const o = S && S.optimiser;
+  if (!o) return;
+  const last = o.mode === 'global' && o.sample ? o.sample : null, key = `${o.run}|${o.running}`;
+  if (last && !o.running && sampleSeen !== key) {
+    sampleSeen = key;
+    if (!$('#optSample').dataset.touched || +$('#optSample').value === last) { $('#optSample').value = last + 1; delete $('#optSample').dataset.touched; }
+  }
+  const v = Math.max(1, Math.round(+$('#optSample').value || 1));
+  $('#sampleNote').textContent = !last ? (v === 1 ? 'the first seeds' : 'new seeds')
+    : v === last ? `the last run's seeds again` : v === 1 ? 'the first seeds' : `new seeds (the last run used sample ${last})`;
+}
+function renderOptRunToggle() {
+  const o = S && S.optimiser, b = $('#optRunToggle');
+  if (!o) return;
+  b.hidden = !(o.run > 0 || S.designs.some(d => d.source === 'optimiser'));
+  b.textContent = runsShown() ? 'Hide the last run' : 'Show the last run';
+}
 $('#optBrowser').onclick = async () => {
   try { await api('/api/optimise', { budget: +$('#budget').value, live: true, start: params(), mode: 'local' }); } catch (e) { say(e.message); }
 };
