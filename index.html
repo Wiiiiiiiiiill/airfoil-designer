@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.16">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.17">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -458,6 +458,8 @@
             <option value="tog:dsFlagged">Show flagged designs</option>
             <option value="tog:dsChecks">Show CFD checks of designs</option>
             <option value="tog:dsRuns">Hide optimisation runs</option>
+            <option value="tog:dsYours">Hide your designs</option>
+            <option value="tog:dsBest">Hide the best trusted design</option>
           </optgroup>
         </select>
         <details class="dsmore"><summary class="sub">Filter</summary>
@@ -466,6 +468,8 @@
             <label title="Designs the trust check flagged (red circles). Hidden, except the optimiser's last run, the best design and the one selected; the table keeps them all"><input type="checkbox" id="dsFlagged"> flagged designs</label>
             <label title="The CFD checks of designs (black crosses), each with its design, flagged or not. Hidden, except the selected design's; the CFD checks tab keeps them all"><input type="checkbox" id="dsChecks"> CFD checks of designs</label>
             <label title="The optimiser's designs, and the last run's path, climbs and seeds"><input type="checkbox" id="dsRuns" checked> optimisation runs</label>
+            <label title="Your trusted designs (grey dots). Hidden, except the one selected; the table keeps them all"><input type="checkbox" id="dsYours" checked> your designs</label>
+            <label title="The best trusted design's blue dot, its dashed L/D line and its label. Hidden, the design shows as a dot of its own kind, if that kind is shown"><input type="checkbox" id="dsBest" checked> best trusted design</label>
             <span class="dshead">CFD runs behind the model</span>
             <label><input type="checkbox" id="dsTrain" checked> training</label>
             <label><input type="checkbox" id="dsVal" checked> validation</label>
@@ -971,7 +975,7 @@ function renderPlot() {
   svg = el('g', { 'clip-path': 'url(#ldClip)' });
   outer.append(svg);
   // lines of constant L/D (Cl = L/D × Cd), clipped to the plot
-  const best = bestShown();
+  const best = plotBest();
   const rayLabels = [];
   const ray = (ld, isBest) => {
     const k = ld / 1e4;                       // Cl per drag count
@@ -1159,7 +1163,8 @@ function renderPlot() {
   if (best && best.cl > 0) labelAt(best, `${W < 560 ? 'Best' : 'Best trusted'}: ${best.naca}, L/D ${best.ld.toFixed(1)}` +
     (bestGroup && W >= 560 ? `, ${bestGroup.n} of ${glob.seeds.length} seeds` : ''), '#2a6fdb');
   const bfl = bestFlaggedRun();
-  if (bfl && bfl.cl > 0 && (!best || bfl.ld > best.ld))
+  const bestAll = bestShown();                     // the flagged label only when it beats the trusted best, shown or not
+  if (bfl && bfl.cl > 0 && (!bestAll || bfl.ld > bestAll.ld))
     labelAt(bfl, `${W < 560 ? 'Flagged' : 'Best flagged, to verify'}: ${bfl.naca}, L/D ${bfl.ld.toFixed(1)}`, '#c2413b');
   // the optimiser's step numbers, over everything
   for (const [lx, ly, i, esc, what] of stepMarks) {
@@ -1671,10 +1676,11 @@ function legendHtml(items) {
   }).join('');
 }
 ['dsTrain', 'dsVal', 'dsAll', 'dsDa', 'dsDre'].forEach(id => $('#' + id).addEventListener('input', () => S && renderPlot()));
-// What the plot shows besides your designs (Filter): flagged designs and the CFD checks of designs are hidden at first,
-// the optimisation runs shown; the choice is remembered in this browser. Hidden flagged designs never include the
-// optimiser's last run (its path, the global search's seeds and climbs, while shown), the best design or the one selected.
-const PLOT_TOGGLES = { dsFlagged: false, dsChecks: false, dsRuns: true };
+// What the plot shows (Filter): flagged designs and the CFD checks of designs are hidden at first; the optimisation
+// runs, your designs and the best trusted design shown; the choice is remembered in this browser. Hidden designs never
+// include the optimiser's last run (its path, the global search's seeds and climbs, while shown), the best design while
+// it is shown, or the one selected.
+const PLOT_TOGGLES = { dsFlagged: false, dsChecks: false, dsRuns: true, dsYours: true, dsBest: true };
 for (const [id, def] of Object.entries(PLOT_TOGGLES)) {
   let v = def;
   try { const m = localStorage.getItem('airfoilPlot.' + id); if (m != null) v = m === '1'; } catch (e) { /* no storage */ }
@@ -1695,8 +1701,12 @@ function setRunsShown(v) {
 const NO_RUN = { seeds: [], climbs: [], groups: [], main: null };
 const shownRun = () => (runsShown() ? globalRun() : NO_RUN);             // the last global search, if shown
 const shownPath = () => (runsShown() ? optPathDesigns() : []);           // the optimiser's numbered path, if shown
+// the best trusted design as the plot marks it (blue dot, dashed L/D line, label): none while the reader hides it
+const plotBest = () => ($('#dsBest').checked ? bestShown() : null);
+// your designs: those you estimated, not the optimiser's or the sensitivity runs' (the legend's "yours")
+const isYours = d => d.source !== 'optimiser' && d.source !== 'sensitivity' && !fromDesktop(d);
 function plotKeep() {
-  const glob = shownRun(), best = bestShown(), ids = new Set([selectedId, best && best.id]);
+  const glob = shownRun(), best = plotBest(), ids = new Set([selectedId, best && best.id]);
   for (const d of shownPath()) ids.add(d.id);
   for (const sd of glob.seeds) ids.add(sd.id);
   for (const c of glob.climbs) for (const id of c.path_ids || []) ids.add(id);
@@ -1706,6 +1716,7 @@ function plotHidden(d, keep) {
   if (keep.has(d.id)) return false;
   if ($('#dsChecks').checked && cfdOf(d).state === 'done') return false;   // a CFD check shown shows its design, flagged or not
   if (fromDesktop(d)) return true;                                          // web: the desktop app's checks, only with them
+  if (!$('#dsYours').checked && !d.flag && isYours(d)) return true;
   return (!runsShown() && d.source === 'optimiser') || (!$('#dsFlagged').checked && !!d.flag);
 }
 const crossShown = d => $('#dsChecks').checked || d.id === selectedId;
@@ -1722,7 +1733,8 @@ function syncDsMode() {
   renderDsToggles();
 }
 // the menu's "On the plot" items show or hide what their Filter box does, and say which they will do
-const DS_TOGGLE_TEXT = { dsFlagged: 'flagged designs', dsChecks: 'CFD checks of designs', dsRuns: 'optimisation runs', gridAll: 'all precomputed designs' };
+const DS_TOGGLE_TEXT = { dsFlagged: 'flagged designs', dsChecks: 'CFD checks of designs', dsRuns: 'optimisation runs',
+  dsYours: 'your designs', dsBest: 'the best trusted design', gridAll: 'all precomputed designs' };
 function renderDsToggles() {
   for (const o of $('#dsModeTog').querySelectorAll('option')) {
     const cb = $('#' + o.value.slice(4));
@@ -2110,7 +2122,7 @@ function ldLegend(pts, dsPts, gridPts = []) {
   const items = [];
   if (gridPts.length) items.push(['circle', '#c9c7bf', '#a8a69f', window.STATIC ? 'precomputed designs (click to add)' : 'Sobol grid designs (click to add)']);
   const has = f => pts.some(f);
-  const best = bestShown();
+  const best = plotBest();
   if (has(d => !d.flag && d.source !== 'optimiser' && d.source !== 'sensitivity' && !(best && d.id === best.id))) items.push(['circle', '#8f8d87', '#6b6a65', 'yours']);
   if (has(d => !d.flag && d.source === 'optimiser' && !(best && d.id === best.id))) items.push(['circle', '#9cc0f0', '#2a6fdb', 'optimiser']);
   if (has(d => !d.flag && d.source === 'sensitivity')) items.push(['circle', '#e3e2dc', '#8f8d87', 'sensitivity runs (earlier)']);
