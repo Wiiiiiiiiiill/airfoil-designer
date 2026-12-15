@@ -2,9 +2,11 @@
 // answers the requests it would send to the designer's server, from files exported in advance
 // (data/): a grid of designs scored by the surrogate, the designs checked in CFD, and the CFD runs
 // behind the model. With model/ and graphs/ it can also run the surrogate itself (gnn.js, in Web
-// Workers) on a section's saved mesh. Nothing runs on a server, and nothing a visitor does leaves their browser,
-// unless the owner's Mac Pro service is named in data/service.json and answers (airfoil_service.py): then the page
-// also meshes any section at any angle there (the model still runs here), sweeps, and queues real CFD checks.
+// Workers) on a section's saved mesh, and sweep the grid's sections over its angles and over Reynolds numbers (other
+// Reynolds numbers run the model here on the same saved mesh). Nothing runs on a server, and nothing a visitor does
+// leaves their browser, unless the remote compute server is named in data/service.json and answers
+// (airfoil_service.py): then the page also sweeps at other angles (meshed there, the model still runs here) and
+// queues real CFD checks. The designer itself always stays on the precomputed grid.
 (function () {
   'use strict';
   window.STATIC = {};
@@ -27,6 +29,13 @@
     d.flag_reason = Object.values(d.flag_reasons || {}).join('; ');
     return d;
   }
+  // Sites exported before the wall-shear data was kept have it only in the app's verdict, in words: rebuild it, so the
+  // trailing-edge check is judged here as in the app (an app verdict on that check means the app had the data)
+  function revFromWhy(c) {
+    if (c.rev || !c.checks || !('te_separation' in c.checks)) return;
+    const m = /reversed flow on the upper surface from ([\d.]+) % of the chord, over ([\d.]+) % of it/.exec(c.verdict_why || '');
+    c.rev = m ? { rev_upper: +m[2] / 100, rev_upper_x0: +m[1] / 100 } : { rev_upper: 0, rev_upper_x0: null };
+  }
   const bump = () => { st.version += 1; };
   const keyOf = (a, m, p, t) => `${(+a).toFixed(3)}|${(+m).toFixed(2)}|${(+p).toFixed(2)}|${(+t).toFixed(2)}`;
   const nearest = (list, v) => list.reduce((b, x) => (Math.abs(x - v) < Math.abs(b - v) ? x : b), list[0]);
@@ -34,9 +43,10 @@
   const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json' } });
   const fail = (msg, status = 400) => json({ ok: false, error: msg }, status);
 
-  // ---------------------------------------------------------------- the owner's Mac Pro (airfoil_service.py), if it answers
-  // data/service.json (or ?service=<url>) names it. Connected, the page meshes any section there, sweeps in angle and
-  // Reynolds number, and queues real CFD checks; the model still runs in this browser. Not connected: as before.
+  // ---------------------------------------------------------------- the remote compute server (airfoil_service.py), if it answers
+  // data/service.json (or ?service=<url>) names it. Connected, the page meshes other angles and sections there for the
+  // sweeps, and queues real CFD checks; the model still runs in this browser. Not connected: the grid only.
+  const REMOTE = 'the remote compute server';
   const SVC = { url: null, ok: false, health: null, error: null, jobs: [], paused: false, cfdMsg: '' };
   const CLIENT = (() => {
     try {
@@ -51,12 +61,12 @@
     try {
       const r = await realFetch(SVC.url + path, body === undefined ? { signal: ctl.signal, cache: 'no-store' }
         : { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      const j = await r.json().catch(() => ({ ok: false, error: `the Mac Pro answered ${r.status}` }));
-      if (!r.ok || j.ok === false) throw new Error(j.error || `the Mac Pro answered ${r.status}`);
+      const j = await r.json().catch(() => ({ ok: false, error: `${REMOTE} answered ${r.status}` }));
+      if (!r.ok || j.ok === false) throw new Error(j.error || `${REMOTE} answered ${r.status}`);
       return j;
     } catch (e) {
-      if (e.name === 'AbortError') throw new Error('the Mac Pro did not answer in time');
-      if (e instanceof TypeError) throw new Error('the Mac Pro is not reachable right now');
+      if (e.name === 'AbortError') throw new Error(`${REMOTE} did not answer in time`);
+      if (e instanceof TypeError) throw new Error(`${REMOTE} is not reachable right now`);
       throw e;
     } finally { clearTimeout(timer); }
   }
@@ -94,7 +104,7 @@
     if (!(AOA_RANGE[0] <= d.aoa && d.aoa <= AOA_RANGE[1])) out.push(`α ${fmtG(d.aoa)}° (range ${fmtG(AOA_RANGE[0])} to ${fmtG(AOA_RANGE[1])})`);
     return out.length ? ('outside the training ranges: ' + out.join(', ')).replace(/-/g, '−') : null;
   }
-  function checkSection(x) {    // what the Mac Pro accepts
+  function checkSection(x) {    // what the remote compute server accepts
     for (const k of ['m', 'p', 't', 'aoa', 're']) {
       const v = x[k], [lo, hi] = LIMITS[k];
       if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${{ m: 'camber', p: 'camber position', t: 'thickness', aoa: 'angle', re: 'Reynolds number' }[k]} must be between ${k === 're' ? `${lo / 1e6} and ${hi / 1e6} million` : `${lo} and ${hi}`}`);
@@ -112,10 +122,15 @@
   const ready = (async () => {
     const [grid, examples, dataset] = await Promise.all([file('grid.json'), file('examples.json'), file('dataset.json')]);
     grid.designs.forEach(dropLE);
-    (examples.designs || []).forEach(e => { dropLE(e); if (e.cfd && e.cfd.state === 'done') judge(e, grid.limits); });
+    (examples.designs || []).forEach(e => {
+      dropLE(e);
+      if (e.cfd && e.cfd.source) e.cfd.source = e.cfd.source.replace(/the Mac Pro/g, REMOTE);
+      if (e.cfd) revFromWhy(e.cfd);
+      if (e.cfd && e.cfd.state === 'done') judge(e, grid.limits);
+    });
     D.grid = grid; D.examples = examples; D.dataset = dataset.cases || [];
     D.byKey = new Map(grid.designs.map(d => [keyOf(d.aoa, d.m, d.p, d.t), d]));
-    st.settings = { re: grid.re, aoa: grid.aoas.includes(4) ? 4 : grid.aoas[0], limits: grid.limits };
+    st.settings = { re: grid.re, aoa: grid.aoas.includes(8) ? 8 : grid.aoas[0], limits: grid.limits };      // 8°, Re 2 million
     examples.designs.forEach((e, i) => {
       st.designs.push({ ...e, id: st.nextId++, backend: 'static', created: grid.built, seconds: 0, _src: { kind: 'example', i } });
     });
@@ -123,7 +138,7 @@
     st.sweeps = { running: false, stop: false, done: 0, total: 0, new: 0, failed: 0, message: '', designs: [], polar: null, reynolds: null };
     await svcInit();
     if (LIVE()) {
-      st.status = { text: `Ready: ${grid.designs.length} designs precomputed, and the owner's Mac Pro is connected: any section and angle, sweeps and CFD checks`,
+      st.status = { text: `Ready: ${grid.designs.length} designs precomputed, and remote compute is connected: sweeps at any angle and CFD checks`,
                     since: Date.now() / 1000, busy: false };
       await pollJobs();
       setTimeout(jobsLoop, 10000);
@@ -551,10 +566,12 @@
     bump();
   }
 
-  // ---------------------------------------------------------------- connected to the Mac Pro: any section, any angle
-  // The Mac Pro meshes the section at its angle (about a minute; the mesh does not depend on Re), sends the web
-  // version's 4 graphs, and the 5 models run here on them, with the trust check; the Mac Pro then draws the pressure
-  // field from the models' nodal Cp (scipy, as the desktop app does). Designs on the precomputed grid are read as before.
+  // ---------------------------------------------------------------- designs off the saved answers: sweeps
+  // A grid section at one of the grid's angles has a saved mesh (graphs/), which does not depend on Re: at another
+  // Reynolds number the 5 models run here on it, with the trust check (browserDesign). Another angle or section is
+  // meshed on the remote compute server (about a minute), which sends the web version's 4 graphs; the models again run
+  // here (liveDesign). Connected, the remote compute server also draws the pressure field from the models' nodal Cp
+  // (scipy, as the desktop app does). Designs on the precomputed grid are read as before.
   let liveBusy = false, liveStop = false;
   const macproSurfaces = new Map();                   // CFD job -> its surface pressure (a promise)
   const say = (text, busy = true) => { st.status = { text, since: Date.now() / 1000, busy }; bump(); };
@@ -563,18 +580,23 @@
     const rec = D.byKey.get(keyOf(x.aoa, x.m, x.m === 0 ? 0 : x.p, x.t));
     return rec || null;
   }
+  const onGridSection = x => {          // a section the grid has (any angle, any Re)
+    const A = D.grid.axes;
+    return A.m.includes(x.m) && A.t.includes(x.t) && (x.m === 0 || A.p.includes(x.p));
+  };
+  const savedMesh = x => !!D.grid.browser && D.grid.aoas.includes(x.aoa) && onGridSection(x);
   async function meshOnMacPro(x, tell) {
     let r = await svc('/api/mesh', { aoa: x.aoa, m: x.m, p: x.p, t: x.t });
     const t0 = Date.now(), name = r.name;
     while (r.state !== 'done') {
       if (liveStop) throw new Error('stopped');
-      if (r.state === 'failed') throw new Error(`meshing ${x.naca} at ${fmtG(x.aoa)}° failed on the Mac Pro: ${String(r.error || '').trim().split('\n').slice(-2).join(' ')}`);
-      if (Date.now() - t0 > 20 * 60000) throw new Error('meshing on the Mac Pro took more than 20 minutes');
-      tell(`Meshing ${x.naca} at α ${fmtG(x.aoa)}° on the Mac Pro: ${r.state === 'queued' ? 'waiting for a free slot' : 'blockMesh and conversion'}, ${Math.round((Date.now() - t0) / 1000)} s`);
+      if (r.state === 'failed') throw new Error(`meshing ${x.naca} at ${fmtG(x.aoa)}° failed on ${REMOTE}: ${String(r.error || '').trim().split('\n').slice(-2).join(' ')}`);
+      if (Date.now() - t0 > 20 * 60000) throw new Error(`meshing on ${REMOTE} took more than 20 minutes`);
+      tell(`Meshing ${x.naca} at α ${fmtG(x.aoa)}° on ${REMOTE}: ${r.state === 'queued' ? 'waiting for a free slot' : 'blockMesh and conversion'}, ${Math.round((Date.now() - t0) / 1000)} s`);
       await sleep(1500);
       r = await svc(`/api/mesh/${encodeURIComponent(name)}`, undefined, 15000);
     }
-    tell(`Downloading the mesh of ${x.naca} from the Mac Pro`);
+    tell(`Downloading the mesh of ${x.naca} from ${REMOTE}`);
     const graphs = await svc(`/api/graphs/${encodeURIComponent(name)}.json`, undefined, 60000);
     return { graphs, mesh_s: (Date.now() - t0) / 1000 };
   }
@@ -598,6 +620,10 @@
     Object.defineProperty(d, '_surface', { value: { x: order.map(i => rd(G.xs[i], 5)), y: order.map(i => rd(G.ys[i], 5)),
       cp: order.map(i => rd(cp[i], 4)), n_upper: nUp, std: order.map(i => rd(extra.cp_std_wall[i], 4)) }, writable: true });
     d.surface = true;
+    if (!LIVE()) {      // the picture is drawn on the remote compute server; the numbers and the surface Cp stand without it
+      d.field_error = 'not connected';
+      return;
+    }
     const [x0, x1, y0, y1] = [-0.5, 1.5, -0.5, 0.5], pad = 0.05, xs = [], ys = [], cs = [];
     for (let i = 0; i < G.n; i++) {
       const x = G.xs[i], y = G.ys[i];
@@ -612,21 +638,36 @@
       d.field = f.meta;
     } catch (e) { d.field_error = e.message; }       // the numbers stand without the picture
   }
-  // one design at (re, aoa, m, p, t): from the table, from the grid, or meshed on the Mac Pro and computed here
-  async function liveDesign(x, source, force) {
+  // one design at (re, aoa, m, p, t): from the table, from the grid, from its saved mesh, or meshed on the remote
+  // compute server; the last two computed here
+  async function liveDesign(x, source, force, tell = text => say(text)) {
     checkSection(x);
     const key = designKey(x.re, x.aoa, x.m, x.p, x.t), naca = nacaLabel(x.m, x.p, x.t);
     const have = st.designs.find(d => d.key === key && !d.error && d.cl != null);
     if (have && !force) return [have, false];
     const grid = gridRecord(x);
     if (grid) return addDesign(grid, source);
+    if (savedMesh(x)) return browserDesign(x, source, tell);
     const t0 = performance.now();
-    const m = await meshOnMacPro({ ...x, naca }, text => say(text));
+    const m = await meshOnMacPro({ ...x, naca }, tell);
     if (liveStop) throw new Error('stopped');
-    const rec = { key, naca, ...x, graphs: m.graphs };
-    const res = await browserResult(rec, (f, msg) => say(`${naca} at α ${fmtG(x.aoa)}°, Re ${fmtG(x.re / 1e6)} million: ${msg}`));
+    return computeHere(x, key, naca, source, { graphs: m.graphs }, m.mesh_s, t0, tell);
+  }
+  // a grid section at a grid angle, at another Reynolds number: the 5 models here, on its saved mesh
+  async function browserDesign(x, source, tell = text => say(text)) {
+    const key = designKey(x.re, x.aoa, x.m, x.p, x.t), naca = nacaLabel(x.m, x.p, x.t);
+    const have = st.designs.find(d => d.key === key && !d.error && d.cl != null);
+    if (have) return [have, false];
+    const grid = gridRecord(x);
+    if (grid) return addDesign(grid, source);
+    if (!savedMesh(x)) throw new Error(`${naca} at ${fmtG(x.aoa)}° has no saved mesh`);
+    return computeHere(x, key, naca, source, {}, 0, performance.now(), tell);
+  }
+  async function computeHere(x, key, naca, source, more, meshS, t0, tell) {
+    const rec = { key, naca, ...x, ...more };
+    const res = await browserResult(rec, (f, msg) => tell(`${naca} at α ${fmtG(x.aoa)}°, Re ${fmtG(x.re / 1e6)} million: ${msg}`, f));
     const d = { key, naca, m: x.m, p: x.p, t: x.t, re: x.re, aoa: x.aoa, id: st.nextId++, source, backend: 'static', computed: 'browser',
-                created: new Date().toISOString().slice(0, 19), mesh_s: Math.round(m.mesh_s * 10) / 10, graphs: 4, graph_nodes: res.nodes,
+                created: new Date().toISOString().slice(0, 19), mesh_s: Math.round(meshS * 10) / 10, graphs: 4, graph_nodes: res.nodes,
                 _src: { kind: 'live', key } };
     for (const k of BROWSER_KEYS) if (res[k] !== undefined) d[k] = res[k];
     d.flags = [...(d.flags || [])]; d.flag_reasons = { ...(d.flag_reasons || {}) };
@@ -636,35 +677,15 @@
       d.flag_reasons = { range: rf, ...d.flag_reasons }; d.flags = ['range', ...d.flags.filter(f => f !== 'range')];
       d.flag = true; d.flag_reason = Object.values(d.flag_reasons).join('; ');
     }
-    say(`${naca}: drawing its pressure field on the Mac Pro`);
+    if (LIVE()) tell(`${naca}: drawing its pressure field on ${REMOTE}`);
     await liveSurfaceAndField(d, res._extra);
     d.seconds = Math.round((performance.now() - t0) / 100) / 10;
     st.designs.push(d);
     bump();
     return [d, true];
   }
-  async function liveEvaluate(body) {
-    if (liveBusy || st.sweeps.running) return fail('Another estimate is under way: wait for it to finish.');
-    if (st.optimiser.running) return fail('The optimiser is running: wait for it to finish.');
-    const m = r2(+body.m), x = { m, p: m === 0 ? 0 : r2(+body.p), t: r2(+body.t),
-      aoa: r3(body.aoa != null ? +body.aoa : st.settings.aoa), re: re4(body.re != null ? +body.re : st.settings.re) };
-    try { checkSection(x); } catch (e) { return fail(e.message.charAt(0).toUpperCase() + e.message.slice(1) + '.'); }
-    liveBusy = true; liveStop = false;
-    (async () => {
-      try {
-        const [d, isNew] = await liveDesign(x, 'manual', !!body.force);
-        say(isNew ? (d.computed === 'browser' ? `${d.naca}: meshed on the Mac Pro in ${Math.round(d.mesh_s)} s, the 5 models ran in your browser (${Math.round(d.seconds)} s in all)`
-          : `${d.naca}: precomputed answer`) : `${d.naca}: already on the table`, false);
-      } catch (e) {
-        st.last_error = e.message === 'stopped' ? null : `Could not estimate this design: ${e.message}`;
-        say(e.message === 'stopped' ? 'Stopped' : 'Ready', false);
-      } finally { liveBusy = false; liveStop = false; bump(); }
-    })();
-    return json({ ok: true });
-  }
-
-  // ---------------------------------------------------------------- connected: CFD checks on the Mac Pro
-  // Every visitor sees the same queue and results (kept on the Mac Pro); the verdicts are worked out here, by the
+  // ---------------------------------------------------------------- connected: CFD checks on the remote compute server
+  // Every visitor sees the same queue and results (kept there); the verdicts are worked out here, by the
   // desktop app's rules (cfd.judge), against the prediction stored with each run.
   const PRED_KEYS = ['cl', 'cd', 'cd_counts', 'ld', 'disagreement', 'disagreement_on', 'le_risk', 'le_risk_side', 'cp_min',
                      'spread_cl', 'spread_cd', 'spread_fields', 'flags', 'flag_reasons', 'flag_reason', 'naca', 'source', 'computed'];
@@ -763,7 +784,7 @@
         const d = designById(+body.id);
         if (!d) return fail('No such design.');
         const j = await queueCfd(d);
-        cfdMsg(`CFD of ${d.naca} ${j.state === 'queued' ? 'queued on the Mac Pro' : `already on the Mac Pro (${j.state})`}.`);
+        cfdMsg(`CFD of ${d.naca} ${j.state === 'queued' ? `queued on ${REMOTE}` : `already on ${REMOTE} (${j.state})`}.`);
         setTimeout(pollJobs, 1500);
         return json({ ok: true });
       }
@@ -783,7 +804,7 @@
           const [d] = addDesign(rec, 'flagged');
           try { await queueCfd(d); n += 1; } catch (e) { stop = e.message; if (/full|already have/.test(stop)) break; }
         }
-        cfdMsg(`Queued ${n} flagged design${n === 1 ? '' : 's'} for CFD on the Mac Pro` + (stop ? `. ${stop}` : '.'));
+        cfdMsg(`Queued ${n} flagged design${n === 1 ? '' : 's'} for CFD on ${REMOTE}` + (stop ? `. ${stop}` : '.'));
         setTimeout(pollJobs, 1500);
         return json({ ok: true });
       }
@@ -794,7 +815,10 @@
     }
   }
 
-  // ---------------------------------------------------------------- connected: sweeps (designer.py's, run here)
+  // ---------------------------------------------------------------- sweeps (designer.py's, run here)
+  // In this browser ('browser'): the grid's sections at the grid's angles only, the saved answers at its Reynolds number
+  // and the 5 models on the saved meshes at others. On the remote compute server ('remote', when connected): any angle
+  // and section, the new angles meshed there (the model still runs here). Designs and settings are kept in this browser.
   function sweepValues(lo, hi, step, what) {
     lo = +lo; hi = +hi; step = +step;
     if (!(step > 0)) throw new Error(`The ${what} step must be positive.`);
@@ -810,21 +834,26 @@
     try {
       if (path === '/api/sweep/add') {
         for (const x of body.designs || []) {
-          const m = r2(+x.m), p = r2(+x.p), t = r2(+x.t);
+          const m = r2(+x.m), p = m === 0 ? 0 : r2(+x.p), t = r2(+x.t);      // no camber: its position does nothing
           if (!(m >= 0 && m <= 9.5 && p >= 0 && p <= 9 && t >= 3 && t <= 30) || (m > 0 && p < 1))
             throw new Error(`${nacaLabel(m, p, t)} is not a NACA 4-digit section the mesher can make.`);
+          if (!LIVE() && !onGridSection({ m, p, t }))
+            throw new Error(`${nacaLabel(m, p, t)} is not one of the precomputed sections, so only remote compute can sweep it, and it is not connected.`);
           const k = `${m.toFixed(2)}|${p.toFixed(2)}|${t.toFixed(2)}`;
           if (lst.some(s => s.key === k)) continue;
           if (lst.length >= SWEEP.max_designs) throw new Error(`Up to ${SWEEP.max_designs} designs can be swept: remove one first.`);
           const used = new Set(lst.map(s => s.c));
           let c = 0; while (used.has(c)) c++;
-          lst.push({ key: k, m, p, t, naca: nacaLabel(m, p, t), c });
+          lst.push({ key: k, m, p, t, naca: nacaLabel(m, p, t), c, grid: onGridSection({ m, p, t }) });
         }
       } else if (path === '/api/sweep/remove' || path === '/api/sweep/clear') {
         if (w.running) throw new Error('Wait for the sweep to finish, or stop it.');
         w.designs = path === '/api/sweep/clear' ? [] : lst.filter(s => s.key !== body.key);
       } else if (path === '/api/sweep/run') {
-        startSweep(body);
+        if (body.where === 'remote') {
+          if (!LIVE()) throw new Error('Remote compute is not connected: reload the page later, or run the sweep in your browser.');
+          startSweep(body);
+        } else startBrowserSweep(body);
       } else return fail('Not available in the web version.', 404);
       bump();
       return json({ ok: true });
@@ -832,7 +861,7 @@
       return fail(e.message);
     }
   }
-  function startSweep(body) {
+  function sweepSettings(body) {         // the sweep's settings, checked: what designer.py accepts
     const kinds = ['polar', 'reynolds'].filter(k => (body.kinds || []).includes(k));
     if (!kinds.length) throw new Error('Tick the lift curve, the Reynolds sweep or both.');
     const cfg = {}, values = {};
@@ -855,9 +884,13 @@
     const st_ = st.sweeps;
     if (liveBusy || st_.running) throw new Error('Wait for the estimate or sweep under way to finish.');
     if (st.optimiser.running) throw new Error('Wait for the optimiser to finish.');
+    if (browserBusy) throw new Error('The model is already running in your browser: wait for it to finish.');
     if (!st_.designs.length) throw new Error('Add designs to sweep first: Add to sweeps in the Designer tab, or the Optimiser tab\'s list.');
+    return { cfg, values };
+  }
+  function sweepPlan(designs, cfg, values) {
     const plan = [], seen = new Set();
-    for (const s of st_.designs) {     // the Reynolds sweep first: one mesh at its angle, then only predictions
+    for (const s of designs) {     // the Reynolds sweep first: one mesh at its angle, then only predictions
       const pts = (values.reynolds || []).map(r => [r, cfg.reynolds.aoa]).concat((values.polar || []).map(a => [cfg.polar.re, a]));
       for (const [re, aoa] of pts) {
         const k = designKey(re, aoa, s.m, s.p, s.t);
@@ -865,18 +898,47 @@
       }
     }
     if (plan.length > SWEEP.max_points) throw new Error(`That is ${plan.length} designs to score: ${SWEEP.max_points} at most. Take larger steps.`);
-    Object.assign(st_, { running: true, stop: false, done: 0, total: plan.length, new: 0, failed: 0, message: 'Starting', ...cfg });
-    runSweep(plan);
+    return plan;
   }
-  async function runSweep(plan) {
+  function startSweep(body) {            // on the remote compute server
+    const { cfg, values } = sweepSettings(body);
+    const plan = sweepPlan(st.sweeps.designs, cfg, values);
+    Object.assign(st.sweeps, { running: true, stop: false, done: 0, total: plan.length, new: 0, failed: 0, frac: 0, where: 'remote',
+                               left: '', message: 'Starting', ...cfg });
+    runSweep(plan, 'remote');
+  }
+  function startBrowserSweep(body) {     // in this browser, on the saved meshes only
+    const { cfg, values } = sweepSettings(body), g = D.grid, list = g.aoas.map(a => fmtG(a)).join(', ');
+    const left = [];
+    if (values.polar) {
+      const out = values.polar.filter(a => !g.aoas.includes(a));
+      values.polar = values.polar.filter(a => g.aoas.includes(a));
+      if (!values.polar.length) throw new Error(`None of those angles was precomputed: in your browser the lift curve takes ${list}°. Run on remote compute for the others.`);
+      if (out.length) left.push(`α ${out.map(a => fmtG(a)).join(', ')}° (not precomputed)`);
+    }
+    if (values.reynolds && !g.aoas.includes(cfg.reynolds.aoa))
+      throw new Error(`In your browser the Reynolds sweep runs at a precomputed angle: ${list}°. Run on remote compute for α ${fmtG(cfg.reynolds.aoa)}°.`);
+    const designs = st.sweeps.designs.filter(onGridSection), off = st.sweeps.designs.filter(s => !onGridSection(s));
+    if (!designs.length) throw new Error('None of the designs to sweep was precomputed: run on remote compute.');
+    if (off.length) left.push(`${off.map(s => s.naca).join(', ')} (not precomputed)`);
+    const plan = sweepPlan(designs, cfg, values);
+    const model = plan.filter(q => !gridRecord({ re: q.re, aoa: q.aoa, m: q.s.m, p: q.s.m === 0 ? 0 : q.s.p, t: q.s.t })
+      && !st.designs.some(d => d.key === designKey(q.re, q.aoa, q.s.m, q.s.m === 0 ? 0 : q.s.p, q.s.t) && !d.error && d.cl != null));
+    if (model.length && !STATIC.canRunModel())
+      throw new Error(`This browser cannot run the model, so only the saved answers at Re ${fmtG(g.re / 1e6)} million are available here.`);
+    Object.assign(st.sweeps, { running: true, stop: false, done: 0, total: plan.length, new: 0, failed: 0, frac: 0, where: 'browser',
+                               left: left.length ? `Left out in your browser: ${left.join('; ')}.` : '', message: 'Starting', ...cfg });
+    runSweep(plan, 'browser');
+  }
+  async function runSweep(plan, where) {
     const w = st.sweeps;
     liveBusy = true; liveStop = false;
     const meshKey = q => `${q.aoa}|${q.s.m}|${q.s.p}|${q.s.t}`, asked = new Set();
-    const ahead = i => {        // ask the Mac Pro for the next few meshes now, so they are ready when the browser gets there
+    const ahead = i => {        // ask the remote compute server for the next few meshes now, so they are ready when the browser gets there
       for (let j = i; j < Math.min(plan.length, i + 6); j++) {
         const q = plan[j], k = meshKey(q);
         const x = { re: q.re, aoa: q.aoa, m: q.s.m, p: q.s.m === 0 ? 0 : q.s.p, t: q.s.t };
-        if (asked.has(k) || gridRecord(x) || st.designs.some(d => d.key === designKey(x.re, x.aoa, x.m, x.p, x.t))) continue;
+        if (asked.has(k) || gridRecord(x) || savedMesh(x) || st.designs.some(d => d.key === designKey(x.re, x.aoa, x.m, x.p, x.t))) continue;
         asked.add(k);
         svc('/api/mesh', { aoa: x.aoa, m: x.m, p: x.p, t: x.t }).catch(() => {});
       }
@@ -884,23 +946,26 @@
     try {
       for (let i = 0; i < plan.length; i++) {
         if (w.stop) break;
-        const { s, re, aoa } = plan[i];
-        ahead(i);
-        w.message = `${s.naca} at Re ${fmtG(re / 1e6)} million, α ${fmtG(aoa)}° (${i + 1} of ${plan.length})`;
+        const { s, re, aoa } = plan[i], x = { re, aoa, m: s.m, p: s.m === 0 ? 0 : s.p, t: s.t };
+        if (where === 'remote') ahead(i);
+        const head = `${s.naca} at Re ${fmtG(re / 1e6)} million, α ${fmtG(aoa)}° (${i + 1} of ${plan.length})`;
+        w.message = head; w.frac = 0;
         bump();
+        const tell = (text, f) => { w.message = `${head}: ${text.replace(/^.*?million: /, '')}`; if (f != null) w.frac = f; say(text); };
         try {
-          const [, isNew] = await liveDesign({ re, aoa, m: s.m, p: s.m === 0 ? 0 : s.p, t: s.t }, 'sweep');
+          const [, isNew] = where === 'remote' ? await liveDesign(x, 'sweep', false, tell) : await browserDesign(x, 'sweep', tell);
           w.new += isNew ? 1 : 0;
         } catch (e) {
           if (e.message === 'stopped' || w.stop) break;
           w.failed += 1;
-          st.last_error = `Sweep point ${s.naca} at ${fmtG(aoa)}°: ${e.message}`;
+          st.last_error = `Sweep point ${s.naca} at ${fmtG(aoa)}°, Re ${fmtG(re / 1e6)} million: ${e.message}`;
         }
-        w.done = i + 1;
+        w.done = i + 1; w.frac = 0;
         bump();
       }
       const nDes = new Set(plan.map(q => q.s.key)).size;
-      w.message = `${w.stop ? 'Stopped' : 'Done'}: ${w.done} of ${w.total} points for ${nDes} design${nDes === 1 ? '' : 's'} (${w.new} newly scored${w.failed ? `, ${w.failed} failed` : ''}).`;
+      w.message = `${w.stop ? 'Stopped' : 'Done'}${where === 'remote' ? ' on remote compute' : ' in your browser'}: ${w.done} of ${w.total} points for ` +
+        `${nDes} design${nDes === 1 ? '' : 's'} (${w.new} newly scored${w.failed ? `, ${w.failed} failed` : ''}).` + (w.left ? ' ' + w.left : '');
     } finally {
       w.running = false; liveBusy = false; liveStop = false;
       say('Ready', false);
@@ -917,15 +982,16 @@
       status: { ...st.status, elapsed: st.optimiser.running ? (Date.now() - st.optimiser.started) / 1000
         : liveBusy ? (Date.now() / 1000 - st.status.since) : 0, evaluating: !!liveBusy },
       optimiser: st.optimiser, sensitivity: { running: false }, sens_params: {},
-      cfd: LIVE() ? { kind: 'macpro', message: SVC.cfdMsg || (SVC.error ? `The Mac Pro: ${SVC.error}` : ''), retrain: null, workdir: '',
+      cfd: LIVE() ? { kind: 'macpro', message: SVC.cfdMsg || (SVC.error ? `The remote compute server: ${SVC.error}` : ''), retrain: null, workdir: '',
                       user_cases: '', train_list: '', run: { host: 'macpro', np: SVC.health.cfd.np, jobs: SVC.health.cfd.jobs },
                       service: { max: SVC.health.cfd.max, per_browser: SVC.health.cfd.per_browser, paused: SVC.paused } }
         : { kind: 'static', message: '', retrain: null, workdir: '', user_cases: '', train_list: '' },
       flagged: flaggedOnSite(), flagq: { running: false, message: '' },
       last_error: st.last_error,
-      bounds: LIVE() ? BOUNDS : { m: [Math.min(...A.m), Math.max(...A.m)], p: [Math.min(...A.p), Math.max(...A.p)], t: [Math.min(...A.t), Math.max(...A.t)] },
-      re_range: LIVE() ? RE_RANGE : [g.re, g.re], aoa_range: LIVE() ? AOA_RANGE : [Math.min(...g.aoas), Math.max(...g.aoas)],
-      ...(LIVE() ? { sweeps: st.sweeps, sweep_limits: SWEEP } : {}),
+      // the designer stays on the grid; the ranges are the training data's (the sweeps shade what lies outside)
+      bounds: { m: [Math.min(...A.m), Math.max(...A.m)], p: [Math.min(...A.p), Math.max(...A.p)], t: [Math.min(...A.t), Math.max(...A.t)] },
+      re_range: RE_RANGE, aoa_range: AOA_RANGE,
+      sweeps: st.sweeps, sweep_limits: { ...SWEEP, grid_re: g.re, grid_aoas: g.aoas, remote: LIVE() },
       opt_bounds: { m: [Math.min(...A.m), Math.max(...A.m)], p: [Math.min(...A.p), Math.max(...A.p)], t: [Math.min(...A.t), Math.max(...A.t)] },
       designs: st.designs, now: Date.now() / 1000, dataset_n: D.dataset.length,
     };
@@ -969,7 +1035,7 @@
   async function surface(part) {
     const cfd = part.endsWith('_cfd'), d = designById(parseInt(part, 10));
     if (!d) return fail('no such design', 404);
-    if (cfd && d.cfd && d.cfd.job && d.cfd.surface && LIVE()) {      // a CFD check run on the Mac Pro
+    if (cfd && d.cfd && d.cfd.job && d.cfd.surface && LIVE()) {      // a CFD check run on the remote compute server
       if (!macproSurfaces.has(d.cfd.job)) macproSurfaces.set(d.cfd.job, svc(`/api/cfd/${d.cfd.job}/surface`, undefined, 30000));
       try { return json(await macproSurfaces.get(d.cfd.job)); } catch (e) { macproSurfaces.delete(d.cfd.job); return fail(e.message, 404); }
     }
@@ -998,21 +1064,10 @@
       return c && meta ? json({ ...meta, ...c })
         : fail('The web version includes the surface pressure of the validation runs and the training runs near its angles, not of this one.');
     }
-    if (path === '/api/evaluate' && LIVE()) return liveEvaluate(body);
-    if (path === '/api/settings' && LIVE()) {
-      const re = re4(body.re != null ? +body.re : st.settings.re), aoa = r3(body.aoa != null ? +body.aoa : st.settings.aoa);
-      if (!(re >= LIMITS.re[0] && re <= LIMITS.re[1])) return fail(`Reynolds number between ${LIMITS.re[0] / 1e6} and ${LIMITS.re[1] / 1e6} million.`);
-      if (!(aoa >= LIMITS.aoa[0] && aoa <= LIMITS.aoa[1])) return fail(`Angle of attack between ${LIMITS.aoa[0]} and ${LIMITS.aoa[1]}°.`);
-      st.settings = { ...st.settings, re, aoa };
-      const onGrid = re === D.grid.re && D.grid.aoas.includes(aoa);
-      st.status = { text: `Re ${fmtG(re / 1e6)} million, α ${fmtG(aoa)}°: ` + (onGrid ? 'precomputed designs shown; others are meshed on the Mac Pro'
-        : 'no precomputed designs here: each estimate is meshed on the Mac Pro and computed in your browser'), since: Date.now() / 1000, busy: false };
-      bump();
-      return json({ ok: true });
-    }
-    if (path.startsWith('/api/sweep/') && LIVE()) return sweepRoute(path, body);
+    if (path.startsWith('/api/sweep/')) return sweepRoute(path, body);
     if (path.startsWith('/api/cfd/') && LIVE()) return cfdRoute(path, body);
-    if (path === '/api/evaluate') {
+    if (path === '/api/evaluate') {            // the designer stays on the grid, connected or not
+      if (liveBusy) return fail('Wait for the sweep under way to finish.');
       const x = snap(body.m, body.p, body.t, body.aoa != null ? body.aoa : st.settings.aoa);
       const rec = D.byKey.get(keyOf(x.aoa, x.m, x.p, x.t));
       if (!rec) return fail(`NACA ${x.m}/${x.p}/${x.t} at ${x.aoa}° was not precomputed (its meshing failed).`);
@@ -1050,7 +1105,6 @@
       return json({ ok: true });
     }
     if (path === '/api/dismiss') { st.last_error = null; bump(); return json({ ok: true }); }
-    if (path.startsWith('/api/sweep/')) return fail('Sweeps need the full app: every angle of attack needs its own mesh, which a browser cannot make.');
     if (path.startsWith('/api/cfd/')) return fail('CFD checks need the full app with OpenFOAM; this web version shows the checks already done.');
     if (path === '/api/quit') return json({ ok: true });
     return fail('Not available in the web version.', 404);
@@ -1140,7 +1194,7 @@
       if (!r.ok) throw new Error('the model weights could not be loaded');
       weightsText = await r.text();
     }
-    let gjson = rec.graphs;                         // a live design brings the graphs the Mac Pro made
+    let gjson = rec.graphs;                         // a design meshed remotely brings the graphs made there
     if (!gjson) {
       onProgress(0, 'Downloading this section\'s mesh and graphs (about 0.8 MB)');
       const name = `a${rec.aoa}_m${rec.m}_p${rec.p}_t${rec.t}`;

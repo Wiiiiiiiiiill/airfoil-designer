@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.8">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.10">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -238,6 +238,7 @@
   .optlist { max-height: 300px; }
   .optlist table.mini th, .optlist table.mini td { padding: 3px 5px; }
   .optlist td.l .badge { white-space: nowrap; }
+  .cfdwhy { display: block; margin-top: 3px; font-size: 11.5px; line-height: 1.3; color: var(--muted); white-space: normal; min-width: 215px; max-width: 260px; }
   .optlist .optmark { color: #2a6fdb; font-size: 11px; cursor: help; }
   .optlist .optmark.sw { color: var(--muted); }
   .optlist tr.optsep td { font-size: 11.5px; color: var(--muted); text-align: left; padding-top: 7px; border-bottom: 1px solid var(--line, #e6e4de); cursor: default; }
@@ -388,7 +389,8 @@
         <details class="intro" id="swIntroBox"><summary>Details</summary>
         <div class="sub" id="swIntro">How close is each design to stall? The lift curve sweeps the angle of attack at one
           Reynolds number; the Reynolds sweep lowers and raises the Reynolds number at one angle. Each point is scored like
-          any design, with its trust check, and can be checked in CFD.</div></details>
+          any design, with its trust check, and can be checked in CFD. Adding a design sets the sweeps up at its angle and
+          Reynolds number: the lift curve from 6° to 14°, the Reynolds sweep from 2 to 6 million.</div></details>
         <div id="swControls">
           <h3>Designs to sweep</h3>
           <div id="swList" class="swlist"></div>
@@ -405,6 +407,7 @@
           <div class="sub" id="swPlan" style="margin-top:8px"></div>
           <div class="row" style="margin-top:8px">
             <button class="primary" id="swRun">Run the sweeps</button>
+            <button id="swRunRemote" hidden>Run on remote compute</button>
             <button id="swStop">Stop</button>
           </div>
           <div class="progress"><div id="swBar"></div></div>
@@ -439,6 +442,7 @@
         </select>
         <details class="dsmore"><summary class="sub">Filter</summary>
           <div class="dspanel">
+            <label title="Designs the trust check flagged and the CFD checks of designs (the crosses). Unticked, the plot hides them, except the optimiser's last run, the best design here and the one selected; the table keeps them all"><input type="checkbox" id="dsChecks" checked> flagged designs and CFD checks</label>
             <label><input type="checkbox" id="dsTrain" checked> training</label>
             <label><input type="checkbox" id="dsVal" checked> validation</label>
             <label><input type="checkbox" id="dsAll"> any conditions</label>
@@ -600,8 +604,8 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=8eed16f80b"></script>
-<script src="static.js?v=8eed16f80b"></script>
+<script src="gnn.js?v=dd080871b2"></script>
+<script src="static.js?v=dd080871b2"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -617,8 +621,9 @@ function renderVersion() {
 }
 renderVersion();
 
-// The web version connected to the owner's Mac Pro (static.js: airfoil_service.py answers) behaves like the app
-// for sweeps and CFD checks; LIVE() says so, FULL() is "the app, or the web version connected".
+// The web version connected to the remote compute server (static.js: airfoil_service.py answers) behaves like the app
+// for CFD checks and sweeps at any angle; LIVE() says so, FULL() is "the app, or the web version connected".
+// Sweeps work in the web version either way: in the browser on the precomputed meshes, or on the remote compute server.
 const LIVE = () => !!(window.STATIC && STATIC.connected && STATIC.connected());
 const FULL = () => !window.STATIC || LIVE();
 async function api(path, body) {
@@ -853,22 +858,25 @@ function renderPlot() {
   const W = canvasW(svg), H = plotH(W, W < 560 && upright() ? 1.08 : 0.684), L = 64, R = 24, T = 30, B = 56, pw = W - L - R, ph = H - T - B;
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const gridDot = d => d.source === 'grid' && d.id !== selectedId && cfdOf(d).state !== 'done';   // the Mac app's Sobol grid
-  const pts = S.designs.filter(d => here(d) && !d.error && !gridDot(d));
+  const keep = plotKeep(), shown = S.designs.filter(d => here(d) && !d.error && !gridDot(d));
+  const pts = shown.filter(d => !plotHidden(d, keep)), nHid = shown.length - pts.length;
   const dsPts = dsVisible();
   const gridPts = window.STATIC ? ($('#gridAll') && $('#gridAll').checked ? STATIC.gridAt(S.settings.aoa).filter(r => !STATIC.isOnTable(r)) : [])
     : S.designs.filter(d => here(d) && !d.error && d.ld != null && gridDot(d));
   $('#plotTitle').textContent = `Lift against drag at Re ${(S.settings.re / 1e6).toFixed(2)} million, α ${S.settings.aoa}°`;
   const nTr = dsPts.filter(c => roleGroup(c.role) === 'train').length, nVa = dsPts.filter(c => c.role === 'val').length;
   const nOt = dsPts.length - nTr - nVa;
-  $('#dsNote').textContent = !DS.length ? (S.dataset_n === 0 && S.backend.ready ? 'No CFD runs found in airfrans_data/npy_cache.' : '')
+  const hidNote = nHid ? ` ${nHid} flagged or CFD-checked design${nHid === 1 ? ' is' : 's are'} hidden (Filter).` : '';
+  $('#dsNote').textContent = (!DS.length ? (S.dataset_n === 0 && S.backend.ready ? 'No CFD runs found in airfrans_data/npy_cache.' : '')
     : !dsPts.length ? '' : `${dsPts.length} CFD runs (${[[nTr, 'training'], [nVa, 'validation'], [nOt, 'other']].filter(x => x[0]).map(x => x[0] + ' ' + x[1]).join(', ')}), ` +
       ($('#dsAll').checked ? 'at any conditions' : `within ±${+$('#dsDa').value}° and ±${+$('#dsDre').value} million`) +
-      `. Each has its own Re and α (${TOUCH() ? 'tap' : 'hover'} one), so they are a guide only.`;
+      `. Each has its own Re and α (${TOUCH() ? 'tap' : 'hover'} one), so they are a guide only.`) + hidNote;
   ldLegend(pts, dsPts, gridPts);
   if (!pts.length && !dsPts.length && !gridPts.length) {
     const hidden = window.STATIC && $('#gridAll') && !$('#gridAll').checked;
     svg.append(el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': W < 560 ? 12 : 15 },
-      hidden ? 'Nothing here yet: start the optimiser, or show the precomputed designs (Filter).'
+      nHid ? `The ${nHid} design${nHid === 1 ? '' : 's'} here ${nHid === 1 ? 'is' : 'are'} flagged or checked in CFD, so hidden: tick them under Filter.`
+        : hidden ? 'Nothing here yet: start the optimiser, or show the precomputed designs (Filter).'
         : 'No designs at these conditions yet: estimate one, or start the optimiser.'));
     ldMap = null; zoomButtons();
     return;
@@ -1279,7 +1287,7 @@ function renderTable() {
       case 'disagreement': return S.calibration.state === 'done' ? near(v, S.calibration.threshold) : v.toFixed(2);
       case 'le_risk': return S.calibration.state === 'done' ? near(v, S.calibration.physics_threshold) : v.toFixed(2);
       case 'flag': return trustBadges(d);
-      case 'cfd_v': return cfdBadge(d);
+      case 'cfd_v': { const w = warrantNote(d); return cfdBadge(d) + (w ? `<span class="cfdwhy">${escapeHtml(w)}</span>` : ''); }
       case 'source': return escapeHtml(v) + (d.computed === 'browser' ? ', in your browser' : '');
       default: return escapeHtml(v);
     }
@@ -1323,7 +1331,7 @@ function setLTab(name) {
   ltab = name;
   document.querySelectorAll('.ltab').forEach(b => b.classList.toggle('active', b.dataset.ltab === name));
   for (const p of ['design', 'opt', 'sweep']) $('#lpane-' + p).hidden = p !== name;
-  if (name === 'sweep' && tab !== 'sweep' && FULL()) setTab('sweep');
+  if (name === 'sweep' && tab !== 'sweep') setTab('sweep');
   else if (name !== 'sweep' && tab === 'sweep') setTab('ld');
   if (S) renderLeft();
 }
@@ -1428,6 +1436,12 @@ async function renderField() {
     `${trustWord(d)} · ${src}` + (d.cp_min != null ? ` · lowest Cp on the surface ${d.cp_min.toFixed(2)}` : '');
   if (d.flag) $('#fieldFlag').innerHTML = Object.values(d.flag_reasons || { x: d.flag_reason }).map(r => `⚠ ${escapeHtml(r)}`).join('<br>') +
     '<br>Treat this field with caution.';
+  if (!d.field && window.STATIC) {        // computed in this browser: the picture is drawn on the remote compute server
+    svg.innerHTML = ''; fieldShown = '';
+    $('#fieldMsg').innerHTML = `<div class="empty">The pressure field of a design computed in your browser is drawn on the remote
+      compute server, ${LIVE() ? 'which could not draw this one' : 'which is not connected'}.<br><br>Its surface pressure is in the Surface Cp tab.</div>`;
+    return;
+  }
   if (!d.field) {
     svg.innerHTML = ''; fieldShown = '';
     $('#fieldMsg').innerHTML = `<div class="empty">This design was scored before the app kept pressure fields.<br><br>
@@ -1583,7 +1597,18 @@ function legendHtml(items) {
     return `<span class="lg">${svg.outerHTML}${label}</span>`;
   }).join('');
 }
-['dsTrain', 'dsVal', 'dsAll', 'dsDa', 'dsDre'].forEach(id => $('#' + id).addEventListener('input', () => S && renderPlot()));
+['dsTrain', 'dsVal', 'dsAll', 'dsDa', 'dsDre', 'dsChecks'].forEach(id => $('#' + id).addEventListener('input', () => S && renderPlot()));
+// the plot's designs: flagged ones and those checked in CFD can be hidden (Filter), but never the optimiser's last run
+// (its path, the designs it tried, the global search's seeds and climbs), the best design here or the one selected
+function plotHidden(d, keep) { return !$('#dsChecks').checked && (d.flag || cfdOf(d).state === 'done') && !keep.has(d.id); }
+function plotKeep() {
+  const glob = globalRun(), best = bestHere(), ids = new Set([selectedId, best && best.id]);
+  for (const d of optRunDesigns()) ids.add(d.id);
+  for (const d of optPathDesigns()) ids.add(d.id);
+  for (const sd of glob.seeds) ids.add(sd.id);
+  for (const c of glob.climbs) for (const id of c.path_ids || []) ids.add(id);
+  return ids;
+}
 const DS_MODES = { near: [1, 1, 0], trval: [1, 1, 1], none: [0, 0, 0] };
 const DS_BOXES = ['dsTrain', 'dsVal', 'dsAll'];
 function syncDsMode() {
@@ -1806,7 +1831,7 @@ async function browserRun() {
   box.hidden = false;
   if (!rec) { box.textContent = 'This section was not precomputed, so it has no saved mesh.'; return; }
   if (LIVE() && (rec.m !== m || rec.p !== (m === 0 ? 0 : p) || rec.t !== t || rec.aoa !== S.settings.aoa || rec.re !== S.settings.re)) {
-    box.textContent = 'This section is not on the precomputed grid: Estimate meshes it on the Mac Pro and runs the 5 models in your browser.';
+    box.textContent = 'This section is not on the precomputed grid, so it has no saved mesh.';
     return;
   }
   if (S.optimiser.running) { box.textContent = 'The optimiser is running: try again when it has finished.'; return; }
@@ -1844,13 +1869,27 @@ async function browserRun() {
 function staticSetup() {
   const g = STATIC.info(), A = g.axes, step = v => (v.length > 1 ? v[1] - v[0] : 1);
   const uniform = v => v.every((x, i) => i === 0 || Math.abs(x - v[i - 1] - step(v)) < 1e-9);
-  const conn = LIVE(), svcInfo = STATIC.service ? STATIC.service() : {};   // connected to the owner's Mac Pro?
-  if (!conn) for (const k of ['m', 'p', 't']) for (const id of [k, k + 'r']) {      // snap to the grid
-    const e = $('#' + id); e.min = Math.min(...A[k]); e.max = Math.max(...A[k]); e.step = uniform(A[k]) ? step(A[k]) : 0.1;
+  const conn = LIVE(), svcInfo = STATIC.service ? STATIC.service() : {};   // connected to the remote compute server?
+  // The designer steps through the grid's values only, connected or not: every design is a precomputed one
+  const nearestOf = (vals, v) => vals.reduce((b, x) => (Math.abs(x - v) < Math.abs(b - v) ? x : b), vals[0]);
+  for (const k of ['m', 'p', 't']) {
+    for (const id of [k, k + 'r']) {
+      const e = $('#' + id); e.min = Math.min(...A[k]); e.max = Math.max(...A[k]); e.step = uniform(A[k]) ? step(A[k]) : 'any';
+    }
+    if (!uniform(A[k])) $('#' + k + 'r').addEventListener('input', () => {      // a range slider steps evenly: snap it
+      const v = nearestOf(A[k], +$('#' + k + 'r').value); $('#' + k).value = v; renderPreview();
+    });
+    $('#' + k).addEventListener('change', () => {                                // a typed value goes to the nearest one
+      const v = nearestOf(A[k], +$('#' + k).value);
+      if (+$('#' + k).value !== v) { $('#' + k).value = v; $('#' + k + 'r').value = v; renderPreview(); }
+    });
   }
   $('#quit').style.display = 'none';
-  if (!conn) $('#re').disabled = true;
-  if (!conn && uniform(g.aoas)) { $('#aoa').step = step(g.aoas); $('#aoa').min = Math.min(...g.aoas); $('#aoa').max = Math.max(...g.aoas); }
+  $('#re').disabled = true;
+  $('#re').title = `The web version is precomputed at Re ${+(g.re / 1e6).toFixed(2)} million`;
+  $('#aoa').min = Math.min(...g.aoas); $('#aoa').max = Math.max(...g.aoas); $('#aoa').step = uniform(g.aoas) ? step(g.aoas) : 'any';
+  $('#aoa').title = `The precomputed angles: ${g.aoas.join(', ')}°`;
+  $('#aoa').addEventListener('change', () => { $('#aoa').value = nearestOf(g.aoas, +$('#aoa').value); });
   const reText = `Re ${+(g.re / 1e6).toFixed(2)} million`, one = g.aoas.length === 1;
   if (one && !conn) {     // one operating point: no inputs, just say which
     $('.cond').style.display = 'none';      // the inputs stay in the page, hidden
@@ -1865,24 +1904,26 @@ function staticSetup() {
   const sections = `${g.designs.length} NACA 4-digit sections (camber ${A.m[0]}–${A.m[A.m.length - 1]}%, camber position
     ${A.p[0]}–${A.p[A.p.length - 1]} tenths, thickness ${A.t.join(', ')}%) at ${reText} and α ${g.aoas.join(', ')}°`;
   const fixedGraphs = gr ? `${gr.count} graphs of ${gr.nodes.toLocaleString('en')} mesh nodes` : '';
-  const connText = conn ? `<p><b>Connected to the owner's Mac Pro.</b> Beyond the precomputed grid, you can estimate any NACA 4-digit
-    section at any angle and Reynolds number: the Mac Pro meshes it with the same tools as the training data (about a minute; the
-    mesh does not depend on Re, so other Reynolds numbers reuse it), and the 5 models then run in your browser on it, with the trust
-    check. The Sweeps tab runs lift curves and Reynolds sweeps the same way, and <b>Check it in CFD</b> queues a real OpenFOAM run on the
-    Mac Pro (about 30 minutes, one at a time; everyone using this page sees the same queue and verdicts).</p>`
-    : svcInfo.url ? `<p>The owner's Mac Pro, which meshes new sections and runs CFD checks for this page, is not answering right now
-    (${escapeHtml(svcInfo.error || 'no answer')}), so only the precomputed designs are available. Reload the page later to try again.</p>` : '';
+  const connText = conn ? `<p><b>Connected to remote compute.</b> In the Sweeps tab, <b>Run on remote compute</b> also sweeps other
+    angles and sections: the remote compute server meshes each new angle with the same tools as the training data (about a minute;
+    the mesh does not depend on Re), and the 5 models then run in your browser on it, with the trust check. <b>Check it in CFD</b>
+    queues a real OpenFOAM run on the remote compute server (about 30 minutes, one at a time; everyone using this page sees the same
+    queue and verdicts).</p>`
+    : svcInfo.url ? `<p>The remote compute server, which meshes other angles for the sweeps and runs CFD checks for this page, is not
+    answering right now (${escapeHtml(svcInfo.error || 'no answer')}), so sweeps run in your browser on the precomputed meshes only.
+    Reload the page later to try again.</p>` : '';
   note.innerHTML = `<details open><summary><b>About this web version:</b> ` +
     (live ? 'the meshes were made in advance, and the surrogate can run in your browser. Nothing runs on a server.'
       : 'the surrogate\'s answers were computed in advance. Nothing runs on a server.') + `</summary><p>` +
     (live ? `Making a CFD mesh needs the full app's tools, which a browser cannot run, so the meshes of ${sections} were made
     in advance on a Mac${gr ? ` and saved as ${fixedGraphs} each` : ''}. The answers of the 5 models on those graphs were saved
     too, so a design shows up at once. <b>Run it in your browser</b>, under the profile, runs the 5 models again on the
-    section's saved mesh, on your device, with the trust check, and compares with the saved answer. The optimiser steps along
-    the surrogate's gradient, which your browser computes by differentiating the 5 models; its own Run it in your browser
-    button computes the designs here too.`
+    section's saved mesh, on your device, with the trust check, and compares with the saved answer. The Sweeps tab sweeps
+    those sections over the precomputed angles, and over Reynolds numbers on the same saved meshes (the mesh does not depend
+    on Re: your browser runs the 5 models at each one). The optimiser steps along the surrogate's gradient, which your
+    browser computes by differentiating the 5 models; its own Run it in your browser button computes the designs here too.`
       : `The GNN surrogate's answers were computed in advance for ${sections}.`) +
-    (conn ? ' The optimiser searches the grid.' : ' A design snaps to the nearest section on the grid; the optimiser searches the same grid.') +
+    ' The designer steps through the grid\'s sections and angles only; the optimiser searches the same grid.' +
     ' The CFD checks and CFD runs shown are real.' +
     (gr ? ` The desktop app uses every node of the mesh rather than ${fixedGraphs}, so its numbers can differ slightly.` : '') + '</p><p>' +
     (one ? `Here most sections keep attached flow, but thick or strongly cambered ones start to separate at the trailing edge` +
@@ -1912,17 +1953,17 @@ function staticSetup() {
   $('.dspanel').prepend(lab);
   $('#gridAll').addEventListener('input', () => renderPlot());
   document.querySelector('.row.limits').style.display = 'none';
-  if (conn) {
-    $('#swIntro').innerHTML += ` Here each new angle is meshed on the owner's Mac Pro (about a minute, made ahead while your browser
-      works) and each point runs the 5 models in your browser (10 to 60 s, depending on the device), so keep sweeps small.`;
-  } else {
-    $('#swControls').hidden = true;
-    $('#swIntroBox').open = true;                // the tab's only content here
-    $('#optSweepRow').style.display = 'none';
-    document.querySelector('.plotcard .tab[data-tab=sweep]').style.display = 'none';
-    $('#swIntro').innerHTML = `Sweeps need the full app: every angle of attack needs its own CFD mesh, which a browser cannot
-      make. In the Mac app this tab sweeps a few designs in angle and in Reynolds number, to show how close each is to stall.`;
-  }
+  // the Sweeps tab: in this browser on the precomputed meshes, or on the remote compute server
+  $('#swRun').textContent = 'Run in your browser';
+  $('#swRun').title = `The precomputed meshes only: the lift curve at ${g.aoas.join(', ')}° and the Reynolds sweep at one of those angles ` +
+    '(other Reynolds numbers run the 5 models here, on the same mesh)';
+  $('#swRunRemote').hidden = false;
+  $('#swIntro').innerHTML += ` In this web version, <b>Run in your browser</b> uses only the precomputed meshes: the lift curve at
+    ${g.aoas.join(', ')}° (at ${reText} the saved answers, at once), and the Reynolds sweep at one of those angles, where your
+    browser runs the 5 models on the saved mesh at each other Reynolds number (10 to 60 s a point, depending on the device).
+    <b>Run on remote compute</b> also takes other angles and sections: the remote compute server meshes each new angle (about a
+    minute, made ahead while your browser works), and the 5 models run in your browser.` +
+    (conn ? '' : ' Remote compute is not connected right now.');
   $('#retrainBtn').style.display = 'none';
   $('#cfdScan').style.display = 'none';
 }
@@ -2001,6 +2042,7 @@ function sepText(s) {      // scan_separation.py's labels, in words
 // 40,000 iterations above 10°, 20,000 below; about 80 minutes a case on the laptop's 8 cores, about 30 on the
 // Mac Pro's 28 (its speed test, 13 Dec 2026: 0.08 s an iteration)
 const onMacPro = () => S.cfd?.run?.host === 'macpro';
+const remoteName = () => (window.STATIC ? 'the remote compute server' : 'the Mac Pro');   // where remote CFD runs, in words
 function cfdMinutes(d) { return (Math.abs(d.aoa) > 10 ? 2 : 1) * (onMacPro() ? 30 : 80); }
 function cfdProgress(c) {
   if (c.state === 'converting') return { frac: 1, text: 'converting the result and reading the wall shear stress' };
@@ -2022,6 +2064,21 @@ function cfdBadge(d) {
   if (c.state === 'failed') return `<span class="badge flag" title="${escapeHtml(c.message || '')}">CFD failed</span>`;
   return `<span class="badge pend">${c.state}</span>`;
 }
+// why a flag was warranted, in a few words: what the CFD showed that the trust check warned of (cfd.judge's reasons)
+function warrantNote(d) {
+  const c = cfdOf(d);
+  if (c.state !== 'done' || c.verdict !== 'warranted' || c.ref_cl == null || d.cl == null) return '';
+  const why = c.verdict_why || '', dCd = d.cd_counts - 1e4 * c.ref_cd, dCl = d.cl - c.ref_cl, rev = c.rev || {};
+  const off = [], out = [];
+  if (/drag off by/.test(why)) off.push(`drag ${(c.err_cd_counts ?? Math.abs(dCd)).toFixed(1)} counts too ${dCd < 0 ? 'low' : 'high'}`);
+  if (/lift off by/.test(why)) off.push(`lift ${(c.err_cl ?? Math.abs(dCl)).toFixed(3)} too ${dCl < 0 ? 'low' : 'high'}`);
+  if (off.length) out.push('surrogate ' + off.join(', '));
+  if (c.le_separation) out.push('CFD separates at the leading edge');
+  if ((c.checks || {}).te_separation === 'warranted' && rev.rev_upper_x0 != null)
+    out.push(`CFD separates at the trailing edge, from ${Math.round(100 * rev.rev_upper_x0)}% of the chord`);
+  const t = out.join('; ');
+  return t && t.charAt(0).toUpperCase() + t.slice(1);
+}
 function cfdSort(d) {
   const c = cfdOf(d);
   return c.state === 'done' ? ({ missed: 0, 'false alarm': 1, warranted: 2, confirmed: 3 }[c.verdict] ?? 4) : c.state ? 5 : null;
@@ -2039,14 +2096,14 @@ function cfdBox(d) {
       this web version shows the checks already done (see the CFD checks tab).</span></div>`;
   if (!c.state || c.state === 'cancelled')
     return `<div class="cfdbox"><div class="row"><button id="cfdQueue">Check it in CFD</button>
-      <span class="sub">${dur}; runs in the background${mock ? '' : onMacPro() ? ` on the Mac Pro, ${S.cfd.run.jobs > 1
+      <span class="sub">${dur}; runs in the background${mock ? '' : onMacPro() ? ` on ${remoteName()}, ${S.cfd.run.jobs > 1
         ? `${S.cfd.run.jobs} designs at a time` : 'one design at a time'}` : ', one design at a time'}</span></div></div>`;
   if (c.state === 'queued')
     return `<div class="cfdbox"><div class="row"><b>Queued for CFD</b><span class="sub">${queuedAhead(d)} ahead of it</span>
       <div class="spacer"></div><button id="cfdCancel">Cancel</button></div></div>`;
   if (c.state === 'running' || c.state === 'converting') {
     const p = cfdProgress(c);
-    return `<div class="cfdbox"><div class="row"><b>Running in CFD${c.where === 'macpro' ? ' on the Mac Pro' : ''}</b><div class="spacer"></div>
+    return `<div class="cfdbox"><div class="row"><b>Running in CFD${c.where === 'macpro' ? ` on ${remoteName()}` : ''}</b><div class="spacer"></div>
       ${c.state === 'running' ? '<button id="cfdCancel">Cancel</button>' : ''}</div>
       <div class="progress"><div style="width:${(100 * p.frac).toFixed(1)}%"></div></div><div class="sub">${escapeHtml(p.text)}</div></div>`;
   }
@@ -2111,7 +2168,7 @@ function renderFlagged() {
        been checked in CFD so far. ${F.count ? 'Still to check (click a column to sort):' : ''}`
     : !F.count ? 'Every flagged design has a CFD check, done or queued.'
     : S.cfd.kind === 'macpro' ? `${F.count} of the ${F.site_total} sections on this grid that the trust check flags have no CFD check yet. Tick the
-       ones to check, or queue the first few in the list's order (click a column to sort it): each goes to the Mac Pro's CFD queue,
+       ones to check, or queue the first few in the list's order (click a column to sort it): each goes to the remote compute server's CFD queue,
        ${S.cfd.service.per_browser} at a time per visitor.`
     : `${F.count} flagged design${F.count === 1 ? ' has' : 's have'} no CFD check yet${site ? ': ' + site : ''}. Tick the ones to check, or
        queue the first few in the list's order; click a column to sort it. Highest L/D first are the ones that could beat your best
@@ -2245,8 +2302,8 @@ function renderCfd() {
   setHTML($('#cfdTrain'), S.cfd.kind === 'static'
     ? 'In the full app, each design checked in CFD is converted and listed for retraining the model.'
     : S.cfd.kind === 'macpro'
-    ? 'Each check is converted on the Mac Pro with convert_to_airfrans.py and all its checks, as in the desktop app; the owner adds the ' +
-      'settled ones to the training data when retraining.'
+    ? 'Each check is converted on the remote compute server with convert_to_airfrans.py and all its checks, as in the desktop app; ' +
+      'the settled ones are added to the training data when the model is retrained.'
     : S.cfd.kind === 'mock'
     ? 'Mock mode: nothing is converted or added to training.'
     : `Checked cases are converted into <code>airfrans_data/Dataset</code> and listed in <code>${escapeHtml(S.cfd.train_list)}</code>` +
@@ -2256,10 +2313,10 @@ function renderCfd() {
     <div class="sub">Trains a new 5-model ensemble with these cases added (as long as your earlier ensembles took), calibrates its
     trust check on the validation cases, then opens the designer on it. Your current ensemble is not changed.</div>` : '');
   $('#cfdWhere').textContent = S.cfd.kind === 'static' ? 'Web version: these are the CFD checks done with the full app (OpenFOAM, about 80 minutes each).'
-    : S.cfd.kind === 'macpro' ? `CFD checks run on the owner's Mac Pro: OpenFOAM with AirfRANS's set-up, 20,000 iterations (40,000 above 10°), ` +
+    : S.cfd.kind === 'macpro' ? `CFD checks run on the remote compute server: OpenFOAM with AirfRANS's set-up, 20,000 iterations (40,000 above 10°), ` +
       `${S.cfd.run.jobs} at a time on ${S.cfd.run.np} cores, about 30 minutes each. Everyone using this page sees the same queue and results; ` +
       `each visitor can have ${S.cfd.service.per_browser} runs queued at a time, ${S.cfd.service.max} in all, and only the browser that queued a run can cancel it.` +
-      (S.cfd.service.paused ? ' New runs are paused by the owner for now.' : '')
+      (S.cfd.service.paused ? ' New runs are paused for now.' : '')
     : S.cfd.kind === 'mock' ? 'Mock mode: the "CFD" is made up from the mock model, to try the loop.'
     : onMacPro()
     ? `New checks run on the Mac Pro (ssh ${S.cfd.remote_host}) in ${S.cfd.remote_workdir} there, ${S.cfd.run.jobs} at a time with ` +
@@ -2307,6 +2364,8 @@ const relEq = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs
 const re4 = v => +(+v).toPrecision(4);           // as the app keys a design: 4 significant digits
 const fmtM = re => +(re / 1e6).toFixed(3);
 const sweepDesigns = () => (S && S.sweeps && S.sweeps.designs) || [];
+// as the sweeps key a section; the web version's drop the camber position of a symmetric section
+const sweepKey = x => geomKey(window.STATIC && +x.m === 0 ? { ...x, p: 0 } : x);
 $('#optPar').addEventListener('input', () => { $('#optPar').dataset.touched = '1'; });
 const swOld = () => !window.STATIC && S && !S.sweeps;      // a designer started before this page
 function seqVals(lo, hi, step) {           // lo, lo + step, ... and hi itself, as the app plans a sweep
@@ -2701,8 +2760,8 @@ function renderLeft() { renderOptList(); renderOptStart(); renderOptPath(); rend
 // the designer's button
 function renderAddSweep() {
   const b = $('#addSweep');
-  if (!S || !FULL() || swOld()) { b.hidden = !FULL(); b.disabled = true; return; }
-  const k = geomKey(params()), inSet = sweepDesigns().some(s => s.key === k);
+  if (!S || swOld()) { b.disabled = true; return; }
+  const k = sweepKey(params()), inSet = sweepDesigns().some(s => s.key === k);
   const full = sweepDesigns().length >= ((S.sweep_limits || {}).max_designs || 8);
   b.textContent = inSet ? 'In the sweeps ✓' : 'Add to sweeps';
   b.disabled = inSet || full;
@@ -2717,8 +2776,12 @@ function flash(msg) {
 }
 $('#addSweep').onclick = async () => {
   const x = params();
-  try { await api('/api/sweep/add', { designs: [x] }); flash(`${label(x.m, x.p, x.t)} added to the sweeps.`); }
-  catch (e) { say(e.message); }
+  if (window.STATIC && x.m === 0) x.p = 0;
+  try {
+    await api('/api/sweep/add', { designs: [x] });
+    swPreset(S.settings.aoa);
+    flash(`${label(x.m, x.p, x.t)} added to the sweeps: lift curve and Reynolds sweep at α ${S.settings.aoa}° set up in the Sweeps tab.`);
+  } catch (e) { say(e.message); }
 };
 
 // the optimiser tab's list: the best designs at these conditions, and the last run's answers wherever they rank,
@@ -2747,7 +2810,7 @@ function optRows() {
 function optPicked(rows) { return rows.filter(d => optSel.has(geomKey(d))); }
 function renderOptList() {
   const rows = optRows(), inSet = new Set(sweepDesigns().map(s => s.key));
-  const canSweep = FULL() && !swOld(), canCfd = cfdHere(), ticks = canSweep || canCfd, ans = optAnswers();
+  const canSweep = !swOld(), canCfd = cfdHere(), ticks = canSweep || canCfd, ans = optAnswers();
   for (const k of [...optSel]) if (!rows.some(d => geomKey(d) === k)) optSel.delete(k);
   optButtons(rows, inSet);
   setHTML($('#optCfdMsg'), optCfdNote);
@@ -2807,14 +2870,14 @@ function cfdBatchText(ds) {
   const total = Math.max(...lanes);
   const when = total >= 60 ? `about ${+(total / 60).toFixed(total >= 600 ? 0 : 1)} h` : `about ${total} min`;
   return mock ? 'mock runs, about half a minute each'
-    : `${when} for ${ds.length === 1 ? 'it' : `the ${ds.length}`}, ` + (onMacPro() ? `on the Mac Pro, ${jobs > 1 ? `${jobs} at a time` : 'one at a time'}`
+    : `${when} for ${ds.length === 1 ? 'it' : `the ${ds.length}`}, ` + (onMacPro() ? `on ${remoteName()}, ${jobs > 1 ? `${jobs} at a time` : 'one at a time'}`
       : 'on this Mac, one at a time') + (S.cfd.kind === 'macpro' ? '' : ' (set in the CFD checks tab)') + (queuedCount() ? `, after the ${queuedCount()} already queued or running` : '');
 }
 function queuedCount() { return S.designs.filter(x => ['queued', 'running', 'converting'].includes(cfdOf(x).state)).length; }
 function optButtons(rows, inSet) {
   const room = ((S.sweep_limits || {}).max_designs || 8) - sweepDesigns().length;
   const picked = optPicked(rows), toSweep = picked.filter(d => !inSet.has(geomKey(d)));
-  const canSweep = FULL() && !swOld(), canCfd = cfdHere();
+  const canSweep = !swOld(), canCfd = cfdHere();
   $('#optSweep').hidden = !canSweep;
   $('#optSweep').disabled = !toSweep.length || !canSweep || toSweep.length > room;
   $('#optSweep').textContent = toSweep.length ? `Sweep the selected (${toSweep.length})` : 'Sweep the selected';
@@ -2854,7 +2917,7 @@ $('#optSweep').onclick = async () => {
   const inSet = new Set(sweepDesigns().map(s => s.key));
   const picks = optPicked(optRows()).filter(d => !inSet.has(geomKey(d))).map(d => ({ m: d.m, p: d.p, t: d.t }));
   if (!picks.length) return;
-  try { await api('/api/sweep/add', { designs: picks }); optSel.clear(); optSig = ''; setLTab('sweep'); }
+  try { await api('/api/sweep/add', { designs: picks }); swPreset(S.settings.aoa); optSel.clear(); optSig = ''; setLTab('sweep'); }
   catch (e) { say(e.message); }
 };
 // queue the ticked designs for CFD one by one, in the list's order (highest L/D first), as the Designer tab's button does
@@ -2888,17 +2951,33 @@ $('#optCfd').onclick = async () => {
 let swTouched = false, swSig = '';
 const SW_INPUTS = ['swRe', 'swA0', 'swA1', 'swDa', 'swAoa', 'swR0', 'swR1', 'swDr'];
 function swSaved() {
-  const w = (S && S.sweeps) || {}, st = S.settings;
-  return { polar: w.polar || { re: st.re, aoa_from: 0, aoa_to: 15, aoa_step: 1 },
-           reynolds: w.reynolds || { aoa: st.aoa, re_from: 1e6, re_to: 6e6, re_step: 0.5e6 } };
+  const w = (S && S.sweeps) || {}, def = sweepDefaults(S.settings.aoa);
+  return { polar: w.polar || def.polar, reynolds: w.reynolds || def.reynolds };
+}
+// the sweeps for a design, in the app and the web version alike: the lift curve over the web version's precomputed
+// angles (6 to 14°, every 2°) at the design's Reynolds number (the grid's, on the web), and the Reynolds sweep at the
+// design's angle (the nearest precomputed one, on the web) over the training data's range, every million
+const SWEEP_AOAS = [6, 8, 10, 12, 14];
+function sweepDefaults(aoa) {
+  const g = window.STATIC ? STATIC.grid() : null, a = g ? g.aoas : SWEEP_AOAS, step = a.length > 1 ? a[1] - a[0] : 1, r = S.re_range;
+  const near = g ? a.reduce((b, x) => (Math.abs(x - aoa) < Math.abs(b - aoa) ? x : b), a[0]) : aoa;
+  return { polar: { re: g ? g.re : S.settings.re, aoa_from: a[0], aoa_to: a[a.length - 1], aoa_step: step },
+           reynolds: { aoa: near, re_from: r[0], re_to: r[1], re_step: 1e6 } };
+}
+function swPreset(aoa) {          // the Sweeps tab set up for the design just added, at its angle
+  if (!S || (S.sweeps || {}).running) return;
+  fillSweepInputs(sweepDefaults(aoa));
+  $('#swDoPolar').checked = $('#swDoRe').checked = true;
+  swTouched = true; swSig = '';
+  renderSweepTab();
 }
 function swInputs() {
   const v = id => +$('#' + id).value;
   return { polar: { re: re4(v('swRe') * 1e6), aoa_from: v('swA0'), aoa_to: v('swA1'), aoa_step: v('swDa') },
            reynolds: { aoa: v('swAoa'), re_from: re4(v('swR0') * 1e6), re_to: re4(v('swR1') * 1e6), re_step: re4(v('swDr') * 1e6) } };
 }
-function fillSweepInputs() {
-  const c = swSaved(), set = (id, v) => { if (document.activeElement !== $('#' + id)) $('#' + id).value = v; };
+function fillSweepInputs(c = swSaved()) {
+  const set = (id, v) => { if (document.activeElement !== $('#' + id)) $('#' + id).value = v; };
   set('swRe', fmtM(c.polar.re)); set('swA0', c.polar.aoa_from); set('swA1', c.polar.aoa_to); set('swDa', c.polar.aoa_step);
   set('swAoa', c.reynolds.aoa); set('swR0', fmtM(c.reynolds.re_from)); set('swR1', fmtM(c.reynolds.re_to)); set('swDr', fmtM(c.reynolds.re_step));
 }
@@ -2939,8 +3018,52 @@ function swPlan() {
   const [tm, tf] = secondsPer();
   return { aoas, res, mesh, fast, have, total, outside, errs, minutes: (mesh * tm + fast * tf) / 60, doP, doR };
 }
+// web version: what Run in your browser does of the plan (the precomputed sections and angles only; other Reynolds
+// numbers on the saved meshes), what it leaves out, and what Run on remote compute would mesh
+function swWebPlan(P) {
+  const g = STATIC.grid(), A = g.axes, c = swInputs(), des = sweepDesigns();
+  const onGrid = s => A.m.includes(s.m) && A.t.includes(s.t) && (s.m === 0 || A.p.includes(s.p));
+  const inG = a => g.aoas.some(x => Math.abs(x - a) < 1e-6);
+  const gd = des.filter(onGrid), off = des.filter(s => !onGrid(s));
+  const aoas = P.aoas.filter(inG), aoasOut = P.aoas.filter(a => !inG(a)), reOk = !P.doR || inG(c.reynolds.aoa);
+  const scored = (s, r, a) => S.designs.some(d => !d.error && d.cl != null && sameGeom(d, s) && relEq(d.re, r) && Math.abs(d.aoa - a) < 1e-6);
+  let saved = 0, model = 0, have = 0, meshes = 0;
+  const pts = s => {
+    const m = new Map();
+    if (P.doR) for (const r of P.res) m.set(`${r}|${c.reynolds.aoa}`, [r, c.reynolds.aoa]);
+    for (const a of P.aoas) m.set(`${c.polar.re}|${a}`, [c.polar.re, a]);
+    return [...m.values()];
+  };
+  for (const s of gd) for (const [r, a] of pts(s)) {
+    if (!inG(a)) continue;
+    if (scored(s, r, a)) have++; else if (relEq(r, g.re)) saved++; else model++;
+  }
+  for (const s of des) {                 // remote compute: the angles with no saved mesh and nothing scored there yet
+    const angles = new Set(pts(s).map(([, a]) => a));
+    for (const a of angles) if (!(onGrid(s) && inG(a)) && !S.designs.some(d => !d.error && sameGeom(d, s) && Math.abs(d.aoa - a) < 1e-6)) meshes++;
+  }
+  const secs = S.designs.filter(d => d.computed === 'browser' && d.seconds && !d.mesh_s).slice(-12).map(d => d.seconds).sort((x, y) => x - y);
+  return { g, gd, off, aoasOut, reOk, saved, model, have, meshes, total: saved + model + have,
+           sec: secs.length ? secs[Math.floor(secs.length / 2)] : null, aoaText: g.aoas.join(', ') };
+}
+function swWebText(P) {
+  const W = swWebPlan(P), c = swInputs(), pl = (n, w) => `${n} ${w}${n === 1 ? '' : /sh$/.test(w) ? 'es' : 's'}`;
+  const left = [];
+  if (W.aoasOut.length) left.push(`α ${W.aoasOut.join(', ')}°`);
+  if (!W.reOk) left.push(`the Reynolds sweep at α ${c.reynolds.aoa}° (the precomputed angles are ${W.aoaText}°)`);
+  if (W.off.length) left.push(W.off.map(s => s.naca).join(', '));
+  let t = !W.total ? 'Run in your browser has nothing to do here: it takes only the precomputed sections, at the precomputed angles.'
+    : `Run in your browser: ${pl(W.total, 'point')} for ${pl(W.gd.length, 'design')}, ${W.saved + W.have} from the saved answers or your table, at once` +
+      (W.model ? `, and ${W.model} computed here on the saved meshes (other Reynolds numbers), ` +
+        (W.sec ? `about ${fmtDur(Math.max(W.model * W.sec / 60, 0.5))}` : '10 to 60 s each, depending on the device') : '') + '.';
+  if (left.length) t += ` Not precomputed, so left out in your browser: ${left.join('; ')}.`;
+  t += LIVE() ? ` Run on remote compute: every point, ${W.meshes ? `with ${pl(W.meshes, 'new mesh')} made there (about a minute each)` : 'with no new mesh needed'};` +
+      ' the 5 models still run in your browser.'
+    : ' Remote compute, for other angles and sections, is not connected right now.';
+  return [t, W];
+}
 function renderSweepTab() {
-  if (!FULL()) return;
+  if (!S) return;
   const des = sweepDesigns(), w = S.sweeps || {};
   if (!swTouched) fillSweepInputs();
   const series = new Map(sweepSeries().map(se => [se.s.key, se]));
@@ -2962,6 +3085,7 @@ function renderSweepTab() {
     : !des.length ? 'Add designs to sweep first.'
     : !P.doP && !P.doR ? 'Tick the lift curve, the Reynolds sweep or both.'
     : P.errs.length ? `Check the settings: ${P.errs.join('; ')}.`
+    : window.STATIC ? swWebText(P)[0] + (P.outside ? ` ${P.outside} point${P.outside === 1 ? ' is' : 's are'} outside the training data and will be flagged.` : '')
     : `${P.total} point${P.total === 1 ? '' : 's'} for ${des.length} design${des.length === 1 ? '' : 's'}` +
       (P.doP ? ` (${P.aoas.length} angle${P.aoas.length === 1 ? '' : 's'}` : ' (') + (P.doP && P.doR ? ', ' : '') +
       (P.doR ? `${P.res.length} Reynolds number${P.res.length === 1 ? '' : 's'})` : ')') + ': ' +
@@ -2974,24 +3098,33 @@ function renderSweepTab() {
   renderSweepStatus();
 }
 function renderSweepStatus(busy) {
-  if (!FULL() || !S) return;
+  if (!S) return;
   const w = S.sweeps || {}, b = S.backend, st = S.status, o = S.optimiser;
   if (busy === undefined) busy = st.evaluating || o.running || S.sensitivity.running || w.running;
   const P = sweepDesigns().length ? swPlan() : null;
-  $('#swRun').disabled = !b.ready || busy || swOld() || !P || !!P.errs.length || (!P.doP && !P.doR);
+  const off = !b.ready || busy || swOld() || !P || !!P.errs.length || (!P.doP && !P.doR);
+  if (window.STATIC) {
+    const W = off ? null : swWebPlan(P);
+    $('#swRun').disabled = off || !W.total || (W.model > 0 && !STATIC.canRunModel());
+    $('#swRunRemote').disabled = off || !LIVE();
+    $('#swRunRemote').title = LIVE() ? 'Mesh each new angle on the remote compute server (about a minute each); the 5 models run in your browser'
+      : 'Remote compute is not connected right now: reload the page later';
+  } else $('#swRun').disabled = off;
   $('#swStop').disabled = !w.running;
-  $('#swBar').style.width = w.running && w.total ? `${(100 * w.done / w.total).toFixed(1)}%` : '0';
+  $('#swBar').style.width = w.running && w.total ? `${(100 * Math.min(1, (w.done + (w.frac || 0)) / w.total)).toFixed(1)}%` : '0';
   $('#swMsg').textContent = w.message || '';
 }
-$('#swRun').onclick = async () => {
+async function runSweeps(where) {
   const c = swInputs(), kinds = [$('#swDoPolar').checked && 'polar', $('#swDoRe').checked && 'reynolds'].filter(Boolean);
   try {
-    await api('/api/sweep/run', { kinds, ...c });
+    await api('/api/sweep/run', { kinds, ...c, ...(where ? { where } : {}) });
     swTouched = false;
     swView.kind = kinds.includes('polar') ? 'polar' : 'reynolds';
     setTab('sweep');
   } catch (e) { say(e.message); }
-};
+}
+$('#swRun').onclick = () => runSweeps(window.STATIC ? 'browser' : undefined);     // the web version: the precomputed meshes only
+$('#swRunRemote').onclick = () => runSweeps('remote');
 $('#swStop').onclick = () => api('/api/stop', {}).catch(e => say(e.message));
 $('#swClear').onclick = () => {
   if (confirm('Remove every design from the sweeps? Their scored points stay in your table.'))
