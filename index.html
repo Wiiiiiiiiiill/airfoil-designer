@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.13">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.15">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -444,17 +444,23 @@
       <h2 id="plotTitle">Lift against drag</h2>
       <div class="row dsctl">
         <label class="sub" for="dsMode">CFD runs</label>
-        <select id="dsMode" title="CFD runs to show beside the designs">
-          <option value="near">training and validation, nearby</option>
-          <option value="trval">training and validation, any conditions</option>
-          <option value="none">none</option>
-          <option value="custom" hidden>custom</option>
+        <select id="dsMode" title="The CFD runs behind the model to show beside the designs, and what else the plot shows">
+          <optgroup label="CFD runs behind the model" id="dsModeRuns">
+            <option value="near">training and validation, nearby</option>
+            <option value="trval">training and validation, any conditions</option>
+            <option value="none">none</option>
+          </optgroup>
+          <optgroup label="On the plot" id="dsModeTog">
+            <option value="tog:dsFlagged">Show flagged designs</option>
+            <option value="tog:dsChecks">Show CFD checks of designs</option>
+            <option value="tog:dsRuns">Hide optimisation runs</option>
+          </optgroup>
         </select>
         <details class="dsmore"><summary class="sub">Filter</summary>
           <div class="dspanel">
             <span class="dshead">Designs</span>
             <label title="Designs the trust check flagged (red circles). Hidden, except the optimiser's last run, the best design and the one selected; the table keeps them all"><input type="checkbox" id="dsFlagged"> flagged designs</label>
-            <label title="The CFD checks of designs (black crosses), each linked to its design. Hidden, except the selected design's; the CFD checks tab keeps them all"><input type="checkbox" id="dsChecks"> CFD checks of designs</label>
+            <label title="The CFD checks of designs (black crosses), each with its design, flagged or not. Hidden, except the selected design's; the CFD checks tab keeps them all"><input type="checkbox" id="dsChecks"> CFD checks of designs</label>
             <label title="The optimiser's designs, and the last run's path, climbs and seeds"><input type="checkbox" id="dsRuns" checked> optimisation runs</label>
             <span class="dshead">CFD runs behind the model</span>
             <label><input type="checkbox" id="dsTrain" checked> training</label>
@@ -839,8 +845,12 @@ function bestFlaggedRun() {     // the last optimiser run's best flagged design,
   return o.best_flagged_id == null ? null
     : S.designs.find(d => d.id === o.best_flagged_id && here(d) && !d.error && d.flag && d.ld != null) || null;
 }
+// Web version: the CFD-checked designs carried over from the desktop app are off the precomputed grid. They are the
+// trust check's evidence (CFD checks tab, table; on the plot with Show CFD checks), never the best design here or in
+// the optimiser's list, which hold only what the web version computes.
+const fromDesktop = d => !!(window.STATIC && d._src && d._src.kind === 'example');
 function bestHere() {
-  const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null && d.source !== 'grid');
+  const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null && d.source !== 'grid' && !fromDesktop(d));
   return ok.length ? ok.reduce((a, b) => (b.ld > a.ld ? b : a)) : null;
 }
 // the global search's seeds, climbs and where they ended; main: the climb drawn as the numbered path (the one under
@@ -882,7 +892,7 @@ function renderPlot() {
   const nTr = dsPts.filter(c => roleGroup(c.role) === 'train').length, nVa = dsPts.filter(c => c.role === 'val').length;
   const nOt = dsPts.length - nTr - nVa;
   const hidBits = [nHid && `${nHid} design${nHid === 1 ? '' : 's'}`, nChk && `${nChk} CFD check${nChk === 1 ? '' : 's'}`].filter(Boolean);
-  const hidNote = hidBits.length ? ` Hidden: ${hidBits.join(' and ')} (Filter).` : '';
+  const hidNote = hidBits.length ? ` Hidden: ${hidBits.join(' and ')} (show them from the CFD runs menu).` : '';
   $('#dsNote').textContent = (!DS.length ? (S.dataset_n === 0 && S.backend.ready ? 'No CFD runs found in airfrans_data/npy_cache.' : '')
     : !dsPts.length ? '' : `${dsPts.length} CFD runs (${[[nTr, 'training'], [nVa, 'validation'], [nOt, 'other']].filter(x => x[0]).map(x => x[0] + ' ' + x[1]).join(', ')}), ` +
       ($('#dsAll').checked ? 'at any conditions' : `within ±${+$('#dsDa').value}° and ±${+$('#dsDre').value} million`) +
@@ -891,7 +901,7 @@ function renderPlot() {
   if (!pts.length && !dsPts.length && !gridPts.length) {
     const hidden = window.STATIC && $('#gridAll') && !$('#gridAll').checked;
     svg.append(el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': W < 560 ? 12 : 15 },
-      nHid ? `The ${nHid} design${nHid === 1 ? '' : 's'} here ${nHid === 1 ? 'is' : 'are'} hidden: show ${nHid === 1 ? 'it' : 'them'} under Filter.`
+      nHid ? `The ${nHid} design${nHid === 1 ? '' : 's'} here ${nHid === 1 ? 'is' : 'are'} hidden: show ${nHid === 1 ? 'it' : 'them'} from the CFD runs menu.`
         : hidden ? 'Nothing here yet: start the optimiser, or show the precomputed designs (Filter).'
         : 'No designs at these conditions yet: estimate one, or start the optimiser.'));
     ldMap = null; zoomButtons();
@@ -1340,7 +1350,8 @@ function renderTable() {
       case 'le_risk': return S.calibration.state === 'done' ? near(v, S.calibration.physics_threshold) : v.toFixed(2);
       case 'flag': return trustBadges(d);
       case 'cfd_v': { const w = warrantNote(d); return cfdBadge(d) + (w ? `<span class="cfdwhy">${escapeHtml(w)}</span>` : ''); }
-      case 'source': return escapeHtml(v) + (d.computed === 'browser' ? ', in your browser' : '');
+      case 'source': return fromDesktop(d) ? '<span title="Designed in the desktop app, off the precomputed grid: shown as evidence for the trust check, never as the best design here">CFD check, desktop app</span>'
+        : escapeHtml(v) + (d.computed === 'browser' ? ', in your browser' : '');
       default: return escapeHtml(v);
     }
   };
@@ -1660,6 +1671,7 @@ for (const [id, def] of Object.entries(PLOT_TOGGLES)) {
   $('#' + id).checked = v;
   $('#' + id).addEventListener('input', () => {
     try { localStorage.setItem('airfoilPlot.' + id, $('#' + id).checked ? '1' : '0'); } catch (e) { /* no storage */ }
+    renderDsToggles();
     if (S) { renderPlot(); renderOptRunToggle(); }
   });
 }
@@ -1667,6 +1679,7 @@ const runsShown = () => $('#dsRuns').checked;
 function setRunsShown(v) {
   $('#dsRuns').checked = v;
   try { localStorage.setItem('airfoilPlot.dsRuns', v ? '1' : '0'); } catch (e) { /* no storage */ }
+  renderDsToggles();
   if (S) { renderPlot(); renderOptRunToggle(); }
 }
 const NO_RUN = { seeds: [], climbs: [], groups: [], main: null };
@@ -1681,18 +1694,40 @@ function plotKeep() {
 }
 function plotHidden(d, keep) {
   if (keep.has(d.id)) return false;
+  if ($('#dsChecks').checked && cfdOf(d).state === 'done') return false;   // a CFD check shown shows its design, flagged or not
+  if (fromDesktop(d)) return true;                                          // web: the desktop app's checks, only with them
   return (!runsShown() && d.source === 'optimiser') || (!$('#dsFlagged').checked && !!d.flag);
 }
 const crossShown = d => $('#dsChecks').checked || d.id === selectedId;
 const DS_MODES = { near: [1, 1, 0], trval: [1, 1, 1], none: [0, 0, 0] };
 const DS_BOXES = ['dsTrain', 'dsVal', 'dsAll'];
+// "custom" (the Filter's boxes match no choice) is in the menu only when it applies: Safari shows hidden options
+const customOpt = new Option('custom', 'custom');
 function syncDsMode() {
   const now = DS_BOXES.map(id => +$('#' + id).checked);
   const hit = Object.entries(DS_MODES).find(([k, v]) => v.every((x, i) => x === now[i] || (i === 2 && k === 'none')));
+  if (!hit && !customOpt.parentNode) $('#dsModeRuns').append(customOpt);
+  if (hit && customOpt.parentNode) customOpt.remove();
   $('#dsMode').value = hit ? hit[0] : 'custom';
-  $('#dsMode option[value=custom]').hidden = !!hit;
+  renderDsToggles();
 }
+// the menu's "On the plot" items show or hide what their Filter box does, and say which they will do
+const DS_TOGGLE_TEXT = { dsFlagged: 'flagged designs', dsChecks: 'CFD checks of designs', dsRuns: 'optimisation runs', gridAll: 'all precomputed designs' };
+function renderDsToggles() {
+  for (const o of $('#dsModeTog').querySelectorAll('option')) {
+    const cb = $('#' + o.value.slice(4));
+    if (cb) o.textContent = `${cb.checked ? 'Hide' : 'Show'} ${DS_TOGGLE_TEXT[cb.id]}`;
+  }
+}
+renderDsToggles();
 $('#dsMode').addEventListener('change', () => {
+  const sel = $('#dsMode').value;
+  if (sel.startsWith('tog:')) {               // show or hide, then the menu shows the CFD runs' choice again
+    const cb = $('#' + sel.slice(4));
+    if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('input')); }
+    syncDsMode();
+    return;
+  }
   const v = DS_MODES[$('#dsMode').value];
   if (v) DS_BOXES.forEach((id, i) => { $('#' + id).checked = !!v[i]; });
   syncDsMode();
@@ -2013,7 +2048,9 @@ function staticSetup() {
     server meshes each new angle with the same tools as the training data (about a minute), and the 5 models then run in your
     browser on it. <b>Check it in CFD</b> queues a real OpenFOAM run there (about 30 minutes, one at a time; everyone using this
     page sees the same queue and verdicts). Remote compute is ${remoteState}. The CFD runs shown on this page, those behind the
-    model and the CFD checks of designs, are real OpenFOAM runs.</p>` +
+    model and the CFD checks of designs, are real OpenFOAM runs. The CFD checks so far were of designs from the desktop app,
+    which lie off this grid: they show how the trust check fares (the CFD checks tab, the table, and the plot with <b>Show CFD
+    checks</b>) and never count as the best design here.</p>` +
     (one ? `<p>Here most sections keep attached flow, but thick or strongly cambered ones start to separate at the trailing edge` +
     (g.train_near ? `. The model learned from ${g.train_total ? g.train_total + ' ' : ''}CFD runs spread over all angles and Reynolds numbers, ` +
       `${g.train_near[String(g.aoas[0])]} of them within 2° and 0.5 million of this point` : '') +
@@ -2041,7 +2078,9 @@ function staticSetup() {
   lab.title = 'The 180 sections precomputed at this angle, flagged ones in red. Hidden by default: the plot shows the CFD runs, '
     + 'your designs and the optimiser\'s seeds and climbs';
   $('#dsRuns').parentElement.after(lab);
-  $('#gridAll').addEventListener('input', () => renderPlot());
+  $('#gridAll').addEventListener('input', () => { renderDsToggles(); renderPlot(); });
+  $('#dsModeTog').append(new Option('', 'tog:gridAll'));
+  renderDsToggles();
   document.querySelector('.row.limits').style.display = 'none';
   // the Sweeps tab: in this browser on the precomputed meshes, or on the remote compute server
   $('#swRun').textContent = 'Run in your browser';
@@ -2893,7 +2932,7 @@ function optAnswers() {
 }
 // the 12 best designs here, then the run's answers that rank lower (marked .more)
 function optRows() {
-  const all = S.designs.filter(d => here(d) && !d.error && d.ld != null && d.source !== 'grid').sort((a, b) => b.ld - a.ld);
+  const all = S.designs.filter(d => here(d) && !d.error && d.ld != null && d.source !== 'grid' && !fromDesktop(d)).sort((a, b) => b.ld - a.ld);
   const top = all.slice(0, 12), ans = optAnswers();
   return top.concat(all.slice(12).filter(d => ans.has(d.id)).map(d => Object.assign(Object.create(d), { more: true })));
 }
