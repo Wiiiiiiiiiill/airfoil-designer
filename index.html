@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.12">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.13">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -465,7 +465,7 @@
             <span class="sub">Test cases are never shown.</span>
           </div>
         </details>
-        <div class="zoomctl" title="Drag a box on the plot to zoom into it; ⌘ or Ctrl + scroll, or pinch, to zoom around the pointer; shift + drag to move; double-click to fit everything">
+        <div class="zoomctl" title="Drag a box on the plot to zoom into it; pinch on the trackpad, or ⌘ or Ctrl + scroll, to zoom around the pointer; two fingers on the trackpad, or shift + drag, to move the zoomed plot; double-click to fit everything">
           <span class="sub" id="zNote"></span>
           <button id="zOut" aria-label="Zoom out">−</button><button id="zIn" aria-label="Zoom in">+</button><button id="zFit">Fit</button>
         </div>
@@ -1288,11 +1288,26 @@ $('#zFit').onclick = () => setView(null);
     raf = requestAnimationFrame(() => setView(view));
   }, { passive: false });
   svg.addEventListener('gestureend', ev => { ev.preventDefault(); gest = null; }, { passive: false });
+  // Two fingers on a trackpad (or a mouse wheel) move a zoomed plot; showing everything, they scroll the page, and a
+  // page scroll under way (its momentum) carries on over the plot rather than turning into a pan.
+  let panTo = null, pageWheelAt = 0;
+  addEventListener('wheel', ev => { if (!ev.defaultPrevented) pageWheelAt = Date.now(); }, { passive: true });
   svg.addEventListener('wheel', ev => {             // pinch on a trackpad arrives as a wheel event with ctrlKey
     if (gest) { ev.preventDefault(); return; }      // Safari's pinch is handled by its gesture events
-    if (!ldMap || !(ev.ctrlKey || ev.metaKey)) return;
+    if (!ldMap) return;
     const p = plotPoint(ev);
     if (!p.inside) return;
+    if (!(ev.ctrlKey || ev.metaKey)) {
+      if (!ldView || Date.now() - pageWheelAt < 300) return;
+      ev.preventDefault();
+      const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1, s = ldMap.W / svg.getBoundingClientRect().width;
+      const v = panTo || { x0: ldMap.x0, x1: ldMap.x1, y0: ldMap.y0, y1: ldMap.y1 };
+      const dx = ev.deltaX * unit * s / ldMap.pw * (v.x1 - v.x0), dy = ev.deltaY * unit * s / ldMap.ph * (v.y1 - v.y0);
+      panTo = { x0: v.x0 + dx, x1: v.x1 + dx, y0: v.y0 - dy, y1: v.y1 - dy };
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => { const t = panTo; panTo = null; if (t) setView(t); });
+      return;
+    }
     ev.preventDefault();
     zoomBy(Math.exp(Math.max(-0.5, Math.min(0.5, ev.deltaY * (ev.deltaMode ? 0.05 : 0.01)))), p.x, p.y);
   }, { passive: false });
