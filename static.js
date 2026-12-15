@@ -150,6 +150,19 @@
     const key = keyOf(rec.aoa, rec.m, rec.p, rec.t);
     const have = st.designs.find(d => d._src.kind === 'grid' && d._src.key === key);
     if (have) return [have, false];
+    // the same conditions already here from a CFD job's stored prediction: that design takes the precomputed
+    // answer (keeping its number and CFD check), so the table and the sweeps hold one design per condition
+    const fullKey = designKey(rec.re, rec.aoa, rec.m, rec.p, rec.t);
+    const old = st.designs.find(d => d.key === fullKey && d._src.kind === 'cfd');
+    if (old) {
+      const keepId = old.id, keepCfd = old.cfd, keepSource = old.source;
+      for (const k of Object.keys(old)) delete old[k];
+      Object.assign(old, rec, { id: keepId, source: keepSource, backend: 'static', created: new Date().toISOString().slice(0, 19),
+                                seconds: 0, _src: { kind: 'grid', key } });
+      if (keepCfd) { old.cfd = keepCfd; judge(old, st.settings.limits); }
+      bump();
+      return [old, false];
+    }
     const d = { ...rec, id: st.nextId++, source, backend: 'static', created: new Date().toISOString().slice(0, 19),
                 seconds: 0, _src: { kind: 'grid', key } };
     st.designs.push(d);
@@ -818,6 +831,8 @@
     for (const j of jobs) {
       if (st.designs.some(x => x.key === j.key && x._src.kind === 'example')) continue;     // checked with the desktop app
       let d = st.designs.find(x => x.key === j.key && !x.error);
+      const grid = d ? null : gridRecord({ re: j.re, aoa: j.aoa, m: j.m, p: j.p, t: j.t });
+      if (grid) [d] = addDesign(grid, 'cfd');      // a precomputed condition: judged against this version's answer
       if (!d) {
         const pr = j.prediction || {};
         if (pr.cl == null || pr.cd == null) continue;                                       // nothing to judge it against

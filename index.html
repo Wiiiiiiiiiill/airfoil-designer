@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.17">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.18">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -451,15 +451,15 @@
         <select id="dsMode" title="The CFD runs behind the model to show beside the designs, and what else the plot shows">
           <optgroup label="CFD runs behind the model" id="dsModeRuns">
             <option value="near">training and validation, nearby</option>
-            <option value="trval">training and validation, any conditions</option>
+            <option value="trval" selected>training and validation, any conditions</option>
             <option value="none">none</option>
           </optgroup>
           <optgroup label="On the plot" id="dsModeTog">
             <option value="tog:dsFlagged">Show flagged designs</option>
             <option value="tog:dsChecks">Show CFD checks of designs</option>
             <option value="tog:dsRuns">Hide optimisation runs</option>
-            <option value="tog:dsYours">Hide your designs</option>
-            <option value="tog:dsBest">Hide the best trusted design</option>
+            <option value="tog:dsYours">Show your designs</option>
+            <option value="tog:dsBest">Show the best trusted design</option>
           </optgroup>
         </select>
         <details class="dsmore"><summary class="sub">Filter</summary>
@@ -468,12 +468,12 @@
             <label title="Designs the trust check flagged (red circles). Hidden, except the optimiser's last run, the best design and the one selected; the table keeps them all"><input type="checkbox" id="dsFlagged"> flagged designs</label>
             <label title="The CFD checks of designs (black crosses), each with its design, flagged or not. Hidden, except the selected design's; the CFD checks tab keeps them all"><input type="checkbox" id="dsChecks"> CFD checks of designs</label>
             <label title="The optimiser's designs, and the last run's path, climbs and seeds"><input type="checkbox" id="dsRuns" checked> optimisation runs</label>
-            <label title="Your trusted designs (grey dots). Hidden, except the one selected; the table keeps them all"><input type="checkbox" id="dsYours" checked> your designs</label>
-            <label title="The best trusted design's blue dot, its dashed L/D line and its label. Hidden, the design shows as a dot of its own kind, if that kind is shown"><input type="checkbox" id="dsBest" checked> best trusted design</label>
+            <label title="Your trusted designs (grey dots). Hidden at each start, except the one selected; the table keeps them all"><input type="checkbox" id="dsYours"> your designs</label>
+            <label title="The best trusted design's blue dot, its dashed L/D line and its label. Hidden at each start; then the design shows as a dot of its own kind, if that kind is shown"><input type="checkbox" id="dsBest"> best trusted design</label>
             <span class="dshead">CFD runs behind the model</span>
             <label><input type="checkbox" id="dsTrain" checked> training</label>
             <label><input type="checkbox" id="dsVal" checked> validation</label>
-            <label><input type="checkbox" id="dsAll"> any conditions</label>
+            <label><input type="checkbox" id="dsAll" checked> any conditions</label>
             <span class="near">or within ± <input id="dsDa" type="number" value="2" step="0.5" min="0">° and ±
               <input id="dsDre" type="number" value="1" step="0.25" min="0"> million of these conditions</span>
             <span class="sub">Test cases are never shown.</span>
@@ -632,8 +632,8 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=ac72497c51"></script>
-<script src="static.js?v=ac72497c51"></script>
+<script src="gnn.js?v=96a982c09e"></script>
+<script src="static.js?v=96a982c09e"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -997,7 +997,8 @@ function renderPlot() {
       if (!(best && Math.abs(ld - best.ld) < 0.06 * best.ld)) ray(+ld.toFixed(6), false);
   }
   if (best && best.cl > 0) ray(best.ld, true);
-  if (!pts.length) svg.append(el('text', { x: L + pw / 2, y: T + 22, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': 13 },
+  if (!pts.length && !nHid) svg.append(el('text', { x: L + pw / 2, y: T + ph - 14, 'text-anchor': 'middle', fill: '#6b6a65', 'font-size': 13,
+    stroke: '#ffffff', 'stroke-width': 4, 'paint-order': 'stroke' },
     gridPts.length ? 'Click a grey dot, estimate a design, or start the optimiser.' : 'No designs at these conditions yet: estimate one, or start the optimiser.'));
   // web version: every precomputed design at this angle, small, under everything else
   for (const r of gridPts) {
@@ -1676,17 +1677,23 @@ function legendHtml(items) {
   }).join('');
 }
 ['dsTrain', 'dsVal', 'dsAll', 'dsDa', 'dsDre'].forEach(id => $('#' + id).addEventListener('input', () => S && renderPlot()));
-// What the plot shows (Filter): flagged designs and the CFD checks of designs are hidden at first; the optimisation
-// runs, your designs and the best trusted design shown; the choice is remembered in this browser. Hidden designs never
+// What the plot shows (Filter): flagged designs, the CFD checks of designs, your designs and the best trusted design
+// are hidden at first, the optimisation runs shown. The first three choices are remembered in this browser; your
+// designs and the best trusted design start hidden every time (a clean plot when the app opens). Hidden designs never
 // include the optimiser's last run (its path, the global search's seeds and climbs, while shown), the best design while
 // it is shown, or the one selected.
-const PLOT_TOGGLES = { dsFlagged: false, dsChecks: false, dsRuns: true, dsYours: true, dsBest: true };
+const PLOT_TOGGLES = { dsFlagged: false, dsChecks: false, dsRuns: true, dsYours: false, dsBest: false };
+const PLOT_FRESH = new Set(['dsYours', 'dsBest']);          // not remembered: hidden at each start
 for (const [id, def] of Object.entries(PLOT_TOGGLES)) {
   let v = def;
-  try { const m = localStorage.getItem('airfoilPlot.' + id); if (m != null) v = m === '1'; } catch (e) { /* no storage */ }
+  if (!PLOT_FRESH.has(id)) {
+    try { const m = localStorage.getItem('airfoilPlot.' + id); if (m != null) v = m === '1'; } catch (e) { /* no storage */ }
+  }
   $('#' + id).checked = v;
   $('#' + id).addEventListener('input', () => {
-    try { localStorage.setItem('airfoilPlot.' + id, $('#' + id).checked ? '1' : '0'); } catch (e) { /* no storage */ }
+    if (!PLOT_FRESH.has(id)) {
+      try { localStorage.setItem('airfoilPlot.' + id, $('#' + id).checked ? '1' : '0'); } catch (e) { /* no storage */ }
+    }
     renderDsToggles();
     if (S) { renderPlot(); renderOptRunToggle(); }
   });
@@ -1742,6 +1749,7 @@ function renderDsToggles() {
   }
 }
 renderDsToggles();
+syncDsMode();                                  // the menu shows the boxes' choice from the start
 $('#dsMode').addEventListener('change', () => {
   const sel = $('#dsMode').value;
   if (sel.startsWith('tog:')) {               // show or hide, then the menu shows the CFD runs' choice again
@@ -3284,13 +3292,25 @@ $('#swClear').onclick = () => {
 
 // the sweep plots
 const swView = { kind: 'polar', metric: 'cl' };
+// one design per point of a sweep: the web version can hold two at one condition (a CFD job's stored prediction
+// beside the precomputed answer, in a page from before 1.18); the precomputed answer wins, then the newest
+function onePer(list, at) {
+  const pick = new Map(), rank = d => (d._src && d._src.kind === 'grid' ? 1e9 : 0) + d.id;
+  for (const d of list) {
+    const k = at(d), o = pick.get(k);
+    if (!o || rank(d) > rank(o)) pick.set(k, d);
+  }
+  return [...pick.values()];
+}
 function sweepSeries() {
   const w = (S && S.sweeps) || {}, pol = w.polar, rey = w.reynolds;
   return sweepDesigns().map(s => {
     const mine = S.designs.filter(d => !d.error && d.cl != null && sameGeom(d, s));
     return { s, color: SWC[(s.c || 0) % SWC.length],
-      polar: !pol ? [] : mine.filter(d => relEq(d.re, pol.re) && d.aoa >= pol.aoa_from - 1e-6 && d.aoa <= pol.aoa_to + 1e-6).sort((a, b) => a.aoa - b.aoa),
-      reynolds: !rey ? [] : mine.filter(d => Math.abs(d.aoa - rey.aoa) < 1e-6 && d.re >= rey.re_from * (1 - 1e-6) && d.re <= rey.re_to * (1 + 1e-6)).sort((a, b) => a.re - b.re) };
+      polar: !pol ? [] : onePer(mine.filter(d => relEq(d.re, pol.re) && d.aoa >= pol.aoa_from - 1e-6 && d.aoa <= pol.aoa_to + 1e-6),
+        d => Math.round(d.aoa * 1000)).sort((a, b) => a.aoa - b.aoa),
+      reynolds: !rey ? [] : onePer(mine.filter(d => Math.abs(d.aoa - rey.aoa) < 1e-6 && d.re >= rey.re_from * (1 - 1e-6) && d.re <= rey.re_to * (1 + 1e-6)),
+        d => Math.round(d.re / 1000)).sort((a, b) => a.re - b.re) };
   });
 }
 const SW_Y = { cl: ['Lift coefficient Cl', d => d.cl, c => c.ref_cl, 3], cd: ['Drag coefficient Cd, counts', d => d.cd_counts, c => 1e4 * c.ref_cd, 1],
