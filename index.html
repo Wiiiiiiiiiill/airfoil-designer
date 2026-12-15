@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.22">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.23">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -2165,7 +2165,8 @@ function ldLegend(pts, dsPts, gridPts = []) {
   const glob = shownRun();
   if (shownPath().length > 1) items.push(['path', 'none', '#2a6fdb', glob.climbs.length ? (S.optimiser.running ? 'climb under way, by step'
     : 'best climb, by step') : "optimiser's path, by step"]);
-  if (glob.climbs.some((c, i) => i !== glob.main && (c.path_ids || []).length > 1)) items.push(['climb', 'none', CLIMB_COLOR, 'other climbs']);
+  if (glob.climbs.some((c, i) => i !== glob.main && (c.path_ids || []).length > 1))
+    items.push(['climb', 'none', CLIMB_COLOR, shownPath().length > 1 ? 'other climbs' : S.optimiser.running ? 'climbs under way' : 'climbs']);
   if (glob.seeds.length) items.push(['seed', 'none', '#55534d', `Sobol seed${glob.seeds.some(x => !x.trusted) ? ' (red: flagged)' : ''}`]);
   if (has(d => d.flag)) items.push(['circle', '#ffffff', '#c2413b', 'flagged']);
   if (has(d => cfdOf(d).state === 'done' && crossShown(d))) items.push(['cross', 'none', '#1c1c1a', "CFD check of a design"]);
@@ -2917,10 +2918,11 @@ function renderOptAnswers() {
   box.querySelectorAll('.ans[data-id], tr[data-id]').forEach(e => { e.onclick = () => select(+e.dataset.id); });
 }
 // the run's path: the start, then each design it moved to, in order (the plot's numbered arrows)
+// While the app's global search runs its climbs side by side there is no single path: the designer fills path_ids
+// with the best climb at the end, and meanwhile each climb is drawn from its own path_ids
 function optPathDesigns() {
   if (!runThisSession()) return [];
-  const o = S.optimiser, ids = o.path_ids && o.path_ids.length ? o.path_ids
-    : S.designs.filter(d => d.accepted_run && d.accepted_run === o.run).sort((a, b) => a.id - b.id).map(d => d.id);
+  const o = S.optimiser, ids = o.path_ids || [];
   const ds = ids.map(id => S.designs.find(d => d.id === id)).filter(d => d && here(d) && !d.error && d.ld != null);
   return ds.length === ids.length ? ds : ds.filter((d, i) => i === 0 || d.id !== ds[i - 1].id);
 }
