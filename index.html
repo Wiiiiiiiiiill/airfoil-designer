@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Airfoil designer (web version)</title>
 <meta name="claude:search" content="A web version of an airfoil designer: pick a NACA 4-digit section and see the lift, drag, pressure field and surface pressure that a graph neural network surrogate, trained on AirfRANS CFD simulations, predicts for it, with its trust checks; the surrogate can run in the browser on meshes made in advance. Includes an optimiser over precomputed designs, the CFD runs behind the model and designs checked in CFD.">
-<meta name="app-version" content="1.3">  <!-- the version: change it here only -->
+<meta name="app-version" content="1.7">  <!-- the version: change it here only -->
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -237,6 +237,9 @@
   .optlist { max-height: 300px; }
   .optlist table.mini th, .optlist table.mini td { padding: 3px 5px; }
   .optlist td.l .badge { white-space: nowrap; }
+  .optlist .optmark { color: #2a6fdb; font-size: 11px; cursor: help; }
+  .optlist .optmark.sw { color: var(--muted); }
+  .optlist tr.optsep td { font-size: 11.5px; color: var(--muted); text-align: left; padding-top: 7px; border-bottom: 1px solid var(--line, #e6e4de); cursor: default; }
 
   @media (max-height: 520px) and (min-width: 601px) {
     header { position: static; padding: 8px 16px; gap: 8px 14px; }
@@ -339,9 +342,10 @@
           goes on past them, never outside the training ranges: a flagged design is not thrown away, it is a design to
           verify in CFD, and the best one that beats the trusted design is reported as the <b>best flagged</b>.
           <b>Local</b> climbs from the section in the Designer tab, to the nearest optimum. <b>Global</b> first samples
-          sections spread over the whole range (a scrambled Sobol sequence), then climbs from the best few that lie in
-          different regions, and keeps the best: the standard multi-start strategy. No search can prove nothing better
-          exists; climbs from different starts that end at the same design are the evidence.</div></details>
+          sections spread over the whole range (16 seeds, a scrambled Sobol sequence), then climbs from every one of them:
+          the standard multi-start strategy. A climb that reaches an earlier climb's path joins it, and the climbs are
+          grouped by where they end: each group is a local optimum, with the number of seeds that lead to it. No search
+          can prove nothing better exists; many seeds ending at the same design are the evidence.</div></details>
         <div id="optStart" class="startbox"></div>
         <div class="row" style="margin-top:10px">
           <label for="optMode">Search</label>
@@ -351,7 +355,9 @@
           </select>
         </div>
         <div class="row" style="margin-top:10px">
-          Budget <input id="budget" type="number" min="5" max="200" step="5" value="30" style="width:64px"> new designs
+          <span id="budgetRow">Budget <input id="budget" type="number" min="5" max="400" step="5" value="30" style="width:64px"> new designs</span>
+          <span id="parRow" style="display:none" title="Designs the global search scores at once: their meshing runs side by side on the CPU cores, the 5 models one design at a time on the GPU">,
+            <input id="optPar" type="number" min="1" max="8" step="1" value="4" style="width:44px"> at a time</span>
           <span class="sub" id="eta"></span>
         </div>
         <div class="row" style="margin-top:10px">
@@ -367,9 +373,15 @@
         <div class="sub" id="optListNote"></div>
         <div id="optList" class="flaglist optlist"></div>
         <div class="row" id="optSweepRow" style="margin-top:8px">
+          <button id="optCfd" disabled>Check the selected in CFD</button>
           <button id="optSweep" disabled>Sweep the selected</button>
-          <button id="optTop3" title="Tick the 3 trusted designs with the highest L/D">Tick the 3 best trusted</button>
         </div>
+        <div class="row" id="optTickRow" style="margin-top:6px">
+          <button id="optAns" hidden>Tick the run's answers</button>
+          <button id="optTop3" title="Tick the 3 trusted designs with the highest L/D">Tick the 3 best trusted</button>
+          <button id="optNone" hidden>Untick all</button>
+        </div>
+        <div class="sub" id="optCfdMsg" style="margin-top:6px"></div>
       </div>
       <div class="lpane" id="lpane-sweep" hidden>
         <details class="intro" id="swIntroBox"><summary>Details</summary>
@@ -587,8 +599,8 @@
 <footer><span class="dot" id="dot"></span><span id="statusText">Starting</span>
   <span id="cfdFoot" class="cfdfoot" hidden title="CFD checks: open the CFD checks tab"></span></footer>
 
-<script src="gnn.js?v=fc5ddc5a61"></script>
-<script src="static.js?v=fc5ddc5a61"></script>
+<script src="gnn.js?v=8eed16f80b"></script>
+<script src="static.js?v=8eed16f80b"></script>
 <script>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
@@ -758,9 +770,10 @@ function renderResult() {
 const CHECKS = {
   range: { badge: 'out of range', title: 'Training ranges', cls: 'rangeb' },
   disagreement: { badge: 'models disagree', title: 'Model agreement', cls: 'flag' },
+  te_separation: { badge: 'TE separation', title: 'Trailing-edge separation', cls: 'flag' },
   separation: { badge: 'LE separation', title: 'Leading-edge separation', cls: 'flag' },   // retired: kept to show older records
 };
-const ACTIVE_CHECKS = ['range', 'disagreement'];   // the leading-edge (Stratford) check no longer flags designs
+const ACTIVE_CHECKS = ['range', 'disagreement', 'te_separation'];   // the leading-edge (Stratford) check no longer flags designs
 function trustBadges(d) {
   if (d.error) return '';
   if (d.flag && !d.flags)       // saved before the checks were split; updated once the calibration has run
@@ -788,6 +801,9 @@ function checkList(d) {
     row('range', !f.range, f.range ? f.range.replace(/^outside the training ranges: /, 'outside: ') : 'inside AirfRANS\'s ranges') +
     row('disagreement', ready && d.disagreement != null ? !f.disagreement : null,
       ready && d.disagreement != null ? `${near(d.disagreement, c.threshold)}× the usual spread${d.disagreement_on ? `, on ${d.disagreement_on}` : ''} (flag above ${c.threshold})` : notYet) +
+    row('te_separation', d.lift_slope_rel != null ? !f.te_separation : null, d.lift_slope_rel != null
+      ? `lift-curve slope ${near(d.lift_slope_rel, c.te_slope || 0.8)} × 2π per radian, from α ± 1° (flag below ${c.te_slope || 0.8}: the curve has bent over)`
+      : 'not computed: this design was estimated before the check existed') +
     `</div>`;
 }
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -806,6 +822,29 @@ function bestFlaggedRun() {     // the last optimiser run's best flagged design,
 function bestHere() {
   const ok = S.designs.filter(d => here(d) && !d.error && !d.flag && d.ld != null && d.source !== 'grid');
   return ok.length ? ok.reduce((a, b) => (b.ld > a.ld ? b : a)) : null;
+}
+// the global search's seeds, climbs and where they ended; main: the climb drawn as the numbered path (the one under
+// way, else the best one); the others are drawn thin
+const CLIMB_COLOR = '#8fa9cf';
+function globalRun() {
+  const o = S.optimiser, on = o.mode === 'global' && (o.climbs || []).length;
+  return on ? { seeds: o.seeds || [], climbs: o.climbs || [], groups: o.groups || [], main: o.running ? o.climb_now : o.win_climb }
+    : { seeds: o.mode === 'global' ? o.seeds || [] : [], climbs: [], groups: [], main: null };
+}
+function climbTitle(c, ci) {
+  const end = S.designs.find(d => d.id === c.end_id);
+  return `Climb ${ci + 1}, from seed ${c.seed_n} (${c.seed}): ${c.steps} step${c.steps === 1 ? '' : 's'}` +
+    (c.escape ? ', the first to the nearest trusted design (the seed is flagged)' : '') +
+    (c.status === 'joined' ? `, then joined climb ${c.joined + 1}` : '') +
+    (end ? `; ends at ${end.naca}, L/D ${end.ld.toFixed(1)}` : c.status === 'running' ? '; under way'
+      : c.status === 'not started' ? '; not started: the budget ran out first' : '; no climb');
+}
+function seedNote(d, glob) {
+  const sd = glob.seeds.find(x => x.id === d.id);
+  if (!sd) return '';
+  const ci = glob.climbs.findIndex(c => c.seed_id === d.id), c = glob.climbs[ci];
+  const end = c && S.designs.find(x => x.id === c.end_id);
+  return `<br>Sobol seed ${sd.n} of ${glob.seeds.length}` + (end ? ` → ${end.naca}, L/D ${end.ld.toFixed(1)}` : c && c.end_id == null && c.status !== 'running' ? ': no climb (no trusted design near it)' : '');
 }
 function renderPlot() {
   let svg = $('#plot'); svg.innerHTML = '';
@@ -876,7 +915,10 @@ function renderPlot() {
   const arrowHead = el('marker', { id: 'ldArrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 9, markerHeight: 9,
     markerUnits: 'userSpaceOnUse', orient: 'auto' });
   arrowHead.append(el('path', { d: 'M0 0.5L10 5L0 9.5L2.6 5z', fill: '#2a6fdb' }));
-  defs.append(clip, arrowHead);
+  const arrowMuted = el('marker', { id: 'ldArrowMuted', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7,
+    markerUnits: 'userSpaceOnUse', orient: 'auto' });
+  arrowMuted.append(el('path', { d: 'M0 0.5L10 5L0 9.5L2.6 5z', fill: CLIMB_COLOR }));
+  defs.append(clip, arrowHead, arrowMuted);
   svg.append(defs);
   const outer = svg;
   svg = el('g', { 'clip-path': 'url(#ldClip)' });
@@ -946,6 +988,24 @@ function renderPlot() {
     svg.append(line);
     links.set(d.id, line);
   }
+  // global search: every other climb, thin, under the main path (the best climb, or the one under way); hover names it
+  const glob = globalRun(), byId = new Map(S.designs.map(d => [d.id, d]));
+  glob.climbs.forEach((c, ci) => {
+    if (ci === glob.main) return;
+    const ds = (c.path_ids || []).map(id => byId.get(id)).filter(d => d && here(d) && !d.error && d.ld != null);
+    if (ds.length < 2) return;
+    const gC = el('g');
+    gC.append(el('title', {}, climbTitle(c, ci)));
+    for (let i = 1; i < ds.length; i++) {
+      const a = ds[i - 1], b = ds[i], ax = X(a.cd_counts), ay = Y(a.cl), bx = X(b.cd_counts), by = Y(b.cl);
+      const len = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / (len || 1), uy = (by - ay) / (len || 1), ra = 7, rb = 7.5;
+      if (len > ra + rb + 2)
+        gC.append(el('line', { x1: ax + ux * ra, y1: ay + uy * ra, x2: bx - ux * rb, y2: by - uy * rb, stroke: CLIMB_COLOR,
+          'stroke-width': 1.1, 'stroke-dasharray': i === 1 && c.escape ? '4 3' : null, 'marker-end': 'url(#ldArrowMuted)' }));
+      gC.append(el('line', { x1: ax, y1: ay, x2: bx, y2: by, stroke: 'transparent', 'stroke-width': 8 }));   // to hover
+    }
+    svg.append(gC);
+  });
   // the optimiser's path: an arrow from each design to the next it moved to, numbered by step
   const path = optPathDesigns(), radius = d => (best && d.id === best.id ? 7.5 : d.source === 'sensitivity' ? 4.5 : 5.5);
   const stepMarks = [];
@@ -979,12 +1039,19 @@ function renderPlot() {
       const box = $('.plotwrap').getBoundingClientRect();
       placeTip(tip, ev, box);
       tip.innerHTML = `<b>#${d.id} ${d.naca}</b><br>Cl ${d.cl.toFixed(3)} · Cd ${d.cd_counts.toFixed(1)} counts · L/D ${d.ld.toFixed(1)}` +
-        flagLines(d) + (cfdOf(d).state === 'done' ? `<br>CFD: Cl ${d.cfd.ref_cl.toFixed(3)} · Cd ${(1e4 * d.cfd.ref_cd).toFixed(1)} counts → ${VERDICT[d.cfd.verdict].text}` : '');
+        seedNote(d, glob) + flagLines(d) + (cfdOf(d).state === 'done' ? `<br>CFD: Cl ${d.cfd.ref_cl.toFixed(3)} · Cd ${(1e4 * d.cfd.ref_cd).toFixed(1)} counts → ${VERDICT[d.cfd.verdict].text}` : '');
     });
     c.addEventListener('mouseleave', () => tip.style.display = 'none');
     c.addEventListener('click', () => select(d.id));
     svg.append(c);
     if (d.id === selectedId) svg.append(el('circle', { cx: X(d.cd_counts), cy: Y(d.cl), r: 11, fill: 'none', stroke: '#1c1c1a', 'stroke-width': 1.3, 'pointer-events': 'none' }));
+  }
+  // global search: a square round each seed (red: flagged)
+  for (const sd of glob.seeds) {
+    const d = byId.get(sd.id);
+    if (d && here(d) && !d.error && d.ld != null)
+      svg.append(marker('square', X(d.cd_counts), Y(d.cl), 8.5, { fill: 'none', stroke: sd.trusted ? '#55534d' : '#c2413b',
+        'stroke-width': 1.2, 'pointer-events': 'none' }));
   }
   // the CFD crosses, labelled with their design's number; hover names the design and compares
   for (const d of withCfd) {
@@ -1035,7 +1102,9 @@ function renderPlot() {
     svg.append(el('text', { x, y, 'text-anchor': anchor, 'font-size': 13,
       'font-weight': 650, fill, stroke: '#ffffff', 'stroke-width': 4, 'paint-order': 'stroke' }, txt));
   };
-  if (best && best.cl > 0) labelAt(best, `${W < 560 ? 'Best' : 'Best trusted'}: ${best.naca}, L/D ${best.ld.toFixed(1)}`, '#2a6fdb');
+  const bestGroup = best && glob.groups.find(g => g.end_id === best.id);           // global search: how many seeds lead there
+  if (best && best.cl > 0) labelAt(best, `${W < 560 ? 'Best' : 'Best trusted'}: ${best.naca}, L/D ${best.ld.toFixed(1)}` +
+    (bestGroup && W >= 560 ? `, ${bestGroup.n} of ${glob.seeds.length} seeds` : ''), '#2a6fdb');
   const bfl = bestFlaggedRun();
   if (bfl && bfl.cl > 0 && (!best || bfl.ld > best.ld))
     labelAt(bfl, `${W < 560 ? 'Flagged' : 'Best flagged, to verify'}: ${bfl.naca}, L/D ${bfl.ld.toFixed(1)}`, '#c2413b');
@@ -1460,6 +1529,12 @@ function marker(shape, x, y, s, attrs) {
 }
 function legendHtml(items) {
   return items.map(([shape, fill, stroke, label]) => {
+    if (shape === 'climb')            // the global search's other climbs
+      return `<span class="lg"><svg width="24" height="14"><line x1="1" y1="7" x2="18" y2="7" stroke="${stroke}" stroke-width="1.1"/>` +
+        `<path d="M16 4L22 7L16 10L17.6 7z" fill="${stroke}"/></svg>${label}</span>`;
+    if (shape === 'seed')             // a square round a design
+      return `<span class="lg"><svg width="16" height="16"><rect x="1.5" y="1.5" width="13" height="13" fill="none" stroke="${stroke}" stroke-width="1.2"/>` +
+        `<circle cx="8" cy="8" r="3.6" fill="#9cc0f0" stroke="#2a6fdb" stroke-width="1"/></svg>${label}</span>`;
     if (shape === 'path')             // the optimiser's numbered arrows
       return `<span class="lg"><svg width="34" height="14"><line x1="1" y1="7" x2="18" y2="7" stroke="${stroke}" stroke-width="1.6"/>` +
         `<path d="M15 3L22 7L15 11L16.8 7z" fill="${stroke}"/><circle cx="28" cy="7" r="5.5" fill="#fff" stroke="${stroke}" stroke-width="1.2"/>` +
@@ -1819,7 +1894,11 @@ function ldLegend(pts, dsPts, gridPts = []) {
   if (has(d => !d.flag && d.source === 'optimiser' && !(best && d.id === best.id))) items.push(['circle', '#9cc0f0', '#2a6fdb', 'optimiser']);
   if (has(d => !d.flag && d.source === 'sensitivity')) items.push(['circle', '#e3e2dc', '#8f8d87', 'sensitivity runs (earlier)']);
   if (best) items.push(['circle', '#2a6fdb', '#1d55b0', 'best trusted']);
-  if (optPathDesigns().length > 1) items.push(['path', 'none', '#2a6fdb', "optimiser's path, by step"]);
+  const glob = globalRun();
+  if (optPathDesigns().length > 1) items.push(['path', 'none', '#2a6fdb', glob.climbs.length ? (S.optimiser.running ? 'climb under way, by step'
+    : 'best climb, by step') : "optimiser's path, by step"]);
+  if (glob.climbs.some((c, i) => i !== glob.main && (c.path_ids || []).length > 1)) items.push(['climb', 'none', CLIMB_COLOR, 'other climbs']);
+  if (glob.seeds.length) items.push(['seed', 'none', '#55534d', `Sobol seed${glob.seeds.some(x => !x.trusted) ? ' (red: flagged)' : ''}`]);
   if (has(d => d.flag)) items.push(['circle', '#ffffff', '#c2413b', 'flagged']);
   if (has(d => cfdOf(d).state === 'done')) items.push(['cross', 'none', '#1c1c1a', "CFD check of a design"]);
   const roles = new Set(dsPts.map(c => c.role));
@@ -2187,6 +2266,7 @@ const relEq = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs
 const re4 = v => +(+v).toPrecision(4);           // as the app keys a design: 4 significant digits
 const fmtM = re => +(re / 1e6).toFixed(3);
 const sweepDesigns = () => (S && S.sweeps && S.sweeps.designs) || [];
+$('#optPar').addEventListener('input', () => { $('#optPar').dataset.touched = '1'; });
 const swOld = () => !window.STATIC && S && !S.sweeps;      // a designer started before this page
 function seqVals(lo, hi, step) {           // lo, lo + step, ... and hi itself, as the app plans a sweep
   if (!(step > 0) || !(hi > lo)) return [];
@@ -2447,18 +2527,23 @@ function renderOptStart() {
     return;
   }
   if ($('#optMode').value === 'global' && !(o.running && o.mode !== 'global')) {
-    const gs = S.global_search || { samples: 16, starts: 3, min_budget: 24 }, ob = S.opt_bounds;
+    const gs = S.global_search || { samples: 16, min_budget: 64, budget: 200 }, ob = S.opt_bounds;
     box.className = 'startbox';
     setHTML(box, window.STATIC
-      ? `<div><b>Global search over the precomputed grid</b></div><div class="sub">Every section of the grid at this angle, ` +
-        `read from the saved answers: an exhaustive search of the grid, so its best is exact at the grid's spacing. ` +
-        `It ignores the section in the Designer tab.</div>`
-      : `<div><b>Global search over the whole range</b></div><div class="sub">${gs.samples} sections spread over camber ` +
+      ? `<div><b>Global search over the precomputed grid</b></div><div class="sub">16 seeds spread over the grid (a Sobol ` +
+        `sequence), and a climb from each: every step moves to the best neighbouring grid section that passes every check ` +
+        `and beats it, read from the saved answers, so the whole search takes seconds. A climb that reaches an earlier ` +
+        `climb's path joins it; the climbs are grouped by where they end, each group a local optimum of the grid. It ignores ` +
+        `the section in the Designer tab.</div>`
+      : `<div><b>Global search over the whole range</b></div><div class="sub">${gs.samples} seeds spread over camber ` +
         `${ob.m[0]}–${ob.m[1]}%, position ${ob.p[0]}–${ob.p[1]} and thickness ${ob.t[0]}–${ob.t[1]}% (a scrambled Sobol sequence), ` +
-        `a climb from each of the ${gs.starts} best that pass every check and lie in different regions, then past the trusted ` +
-        `designs. It ignores the section in the Designer tab. It needs a budget of at least ${gs.min_budget} new designs; 60 ` +
-        `lets each climb converge. A new section takes about 20 s, so a first run takes about 20 minutes; the samples are the ` +
-        `same every run, so later runs reuse them.</div>`);
+        `a climb from every one of them (a flagged seed first moves to the nearest design along its gradient that passes ` +
+        `every check), then, from the best end, past the trusted designs. A climb that reaches an earlier climb's path joins ` +
+        `it, which saves its budget for the others. The seeds, then the climbs, run several at a time (<i>at a time</i>): their ` +
+        `meshing runs side by side on the CPU cores, the 5 models one design at a time on the GPU, about 2 to 3 times faster ` +
+        `with 4. It ignores the section in the Designer tab. It needs a budget of at least ` +
+        `${gs.min_budget} new designs; ${gs.budget} lets most climbs converge. A new section takes about 20 s, so a first run ` +
+        `can take an hour or more; the seeds are the same every run, so later runs reuse what they scored.</div>`);
     return;
   }
   const r = S.re_range, a = S.aoa_range;
@@ -2527,11 +2612,23 @@ function renderOptAnswers() {
     (bt ? ` (${bf.ld >= bt.ld ? '+' : '−'}${Math.abs(bf.ld - bt.ld).toFixed(1)} on the trusted one)` : '') + cfdLd(bf) +
     `<br><span class="sub">${escapeHtml(flagWords(bf))}. Select it to check it in CFD: the CFD settles which is better.</span>`);
   else if (bt) html += '<div class="ans none"><span class="ico">–</span><span class="sub">No flagged design the run scored beats the trusted one.</span></div>';
-  if ((o.starts || []).length > 1)
+  const glob = globalRun();
+  if (glob.groups.length) {
+    const cl = glob.climbs, joined = cl.filter(c => c.status === 'joined').length;
+    const lost = cl.filter(c => c.status === 'no trusted design near it').length, unstarted = cl.filter(c => c.status === 'not started' || c.status === 'failed').length;
+    html += `<div class="sub" style="margin-top:8px">${glob.seeds.length} seeds and ${cl.length - lost - unstarted} climbs` +
+      (joined ? ` (${joined} joined an earlier climb on the way)` : '') + `. Where they ended (each a local optimum${window.STATIC ? ' of the grid' : ''}):</div>` +
+      `<table class="mini wide"><tr><th class="l nosort">Ended at</th><th class="nosort">L/D</th><th class="nosort" title="seeds whose climb ends there">Seeds</th>` +
+      `<th class="nosort" title="✓ a climb converged there: a local optimum; otherwise a climb ran out of its share of the budget there">Optimum</th></tr>` +
+      glob.groups.map(g => `<tr data-id="${g.end_id}" class="${g.end_id === selectedId ? 'sel' : ''}"><td class="l nm">${escapeHtml(g.naca)}</td>` +
+        `<td>${(+g.ld).toFixed(1)}</td><td>${g.n}</td><td>${g.converged === false ? '<span class="sub">budget ran out</span>' : '✓'}</td></tr>`).join('') + '</table>' +
+      (lost ? `<div class="sub">${lost} flagged seed${lost === 1 ? '' : 's'} had no design passing every check nearby, so no climb.</div>` : '') +
+      (unstarted ? `<div class="sub">${unstarted} seed${unstarted === 1 ? '' : 's'} had no climb: the budget ran out first.</div>` : '');
+  } else if ((o.starts || []).length > 1)
     html += `<div class="sub" style="margin-top:6px">${o.mode === 'global' && window.STATIC ? 'The best local maxima on the grid' : 'Its climbs'}: ` +
       o.starts.map(r => `${r.start ? escapeHtml(r.start) + ' → ' : ''}${escapeHtml(r.naca)} (L/D ${(+r.ld).toFixed(1)})`).join('; ') + '</div>';
   setHTML(box, html);
-  box.querySelectorAll('.ans[data-id]').forEach(e => { e.onclick = () => select(+e.dataset.id); });
+  box.querySelectorAll('.ans[data-id], tr[data-id]').forEach(e => { e.onclick = () => select(+e.dataset.id); });
 }
 // the run's path: the start, then each design it moved to, in order (the plot's numbered arrows)
 function optPathDesigns() {
@@ -2550,7 +2647,8 @@ function renderOptPath() {
       <td>${i === 0 ? '<span class="sub">start</span>' : `<span class="stepno${(i === 1 && esc) || exStep(i) ? ' esc' : ''}">${i}</span>`}</td>
       <td class="l nm">${escapeHtml(d.naca)}</td><td>${d.ld.toFixed(1)}</td>
       <td>${d.flag ? `<span class="trustmark bad" title="${escapeHtml(flagWords(d))}">⚠</span>` : '<span class="trustmark ok" title="passes every check">✓</span>'}</td></tr>`).join('');
-  setHTML(box, `<div class="sub" style="margin:8px 0 2px">The path, step by step (the numbered arrows on the lift/drag plot)` +
+  setHTML(box, `<div class="sub" style="margin:8px 0 2px">${globalRun().climbs.length ? (S.optimiser.running ? 'The climb under way' : 'The best climb')
+    + ', step by step (the numbered arrows on the lift/drag plot; hover a thin arrow for the other climbs)' : 'The path, step by step (the numbered arrows on the lift/drag plot)'}` +
     (esc ? `; step 1, dashed, leaves a flagged start for ${esc === 'best' ? 'the best trusted design' : 'the nearest design that passes every check'}` : '') +
     (ex != null && ds.length > ex ? `; from step ${ex} on, dashed, the climb goes past the trusted designs` : '') +
     `:</div><table class="mini wide"><tr><th class="nosort">Step</th><th class="l nosort">Design</th><th class="nosort">L/D</th>` +
@@ -2582,21 +2680,46 @@ $('#addSweep').onclick = async () => {
   catch (e) { say(e.message); }
 };
 
-// the optimiser tab's list: the best designs at these conditions, to tick for sweeping
+// the optimiser tab's list: the best designs at these conditions, and the last run's answers wherever they rank,
+// to tick for a CFD check or for sweeping
 const optSel = new Set();
-let optSig = '';
-function optRows() { return S.designs.filter(d => here(d) && !d.error && d.ld != null && d.source !== 'grid').sort((a, b) => b.ld - a.ld).slice(0, 12); }
+let optSig = '', optCfdBusy = false, optCfdNote = '';
+const CFD_TAKEN = ['queued', 'running', 'converting', 'done'];
+const cfdHere = () => FULL() && !!(S.cfd && S.cfd.kind) && S.cfd.kind !== 'static';      // CFD checks can be queued
+// the last run's answers, by design id: the best trusted and best flagged designs, and where each global climb ended
+function optAnswers() {
+  const o = S.optimiser, out = new Map();
+  if (!S || o.running) return out;
+  if (o.best_id != null) out.set(o.best_id, 'the best trusted design of the last run');
+  if (o.best_flagged_id != null) out.set(o.best_flagged_id, 'the best flagged design of the last run');
+  for (const g of globalRun().groups)
+    if (g.end_id != null && !out.has(g.end_id))
+      out.set(g.end_id, `where ${g.n} of the global search's climbs ended` + (g.converged === false ? ' (its budget ran out there)' : ': a local optimum'));
+  return out;
+}
+// the 12 best designs here, then the run's answers that rank lower (marked .more)
+function optRows() {
+  const all = S.designs.filter(d => here(d) && !d.error && d.ld != null && d.source !== 'grid').sort((a, b) => b.ld - a.ld);
+  const top = all.slice(0, 12), ans = optAnswers();
+  return top.concat(all.slice(12).filter(d => ans.has(d.id)).map(d => Object.assign(Object.create(d), { more: true })));
+}
+function optPicked(rows) { return rows.filter(d => optSel.has(geomKey(d))); }
 function renderOptList() {
-  const rows = optRows(), inSet = new Set(sweepDesigns().map(s => s.key)), ticks = FULL() && !swOld();
-  for (const k of [...optSel]) if (!rows.some(d => geomKey(d) === k) || inSet.has(k)) optSel.delete(k);
+  const rows = optRows(), inSet = new Set(sweepDesigns().map(s => s.key));
+  const canSweep = FULL() && !swOld(), canCfd = cfdHere(), ticks = canSweep || canCfd, ans = optAnswers();
+  for (const k of [...optSel]) if (!rows.some(d => geomKey(d) === k)) optSel.delete(k);
   optButtons(rows, inSet);
-  const sig = JSON.stringify([ticks, S.settings.re, S.settings.aoa, rows.map(d => [d.id, d.ld, d.flags, cfdOf(d).state, cfdOf(d).verdict]),
-    [...optSel].sort(), [...inSet].sort()]);
+  setHTML($('#optCfdMsg'), optCfdNote);
+  const sig = JSON.stringify([ticks, S.settings.re, S.settings.aoa, rows.map(d => [d.id, d.ld, d.flags, cfdOf(d).state, cfdOf(d).verdict, d.more]),
+    [...optSel].sort(), [...inSet].sort(), [...ans.keys()]]);
   if (sig === optSig) return;
   optSig = sig;
+  const more = rows.filter(d => d.more).length;
   $('#optListNote').textContent = !rows.length ? 'No designs at these conditions yet: estimate one, or run the optimiser.'
-    : `${rows.length === 12 ? 'The 12 best of the designs' : 'The designs'} scored at ${fmtRe(S.settings.re)}, α ${S.settings.aoa}°, highest L/D first.` +
-      (ticks ? ' Tick the ones to sweep in angle and Reynolds number, to see how close each is to stall.' : '');
+    : `${rows.length - more === 12 ? 'The 12 best of the designs' : 'The designs'} scored at ${fmtRe(S.settings.re)}, α ${S.settings.aoa}°, highest L/D first` +
+      (more ? `, then ${more} more of the last run's answers` : '') + '.' +
+      (canCfd && canSweep ? ' Tick designs to check them in CFD, or to sweep them in angle and Reynolds number (how close each is to stall).'
+        : canCfd ? ' Tick designs to check them in CFD.' : canSweep ? ' Tick the ones to sweep in angle and Reynolds number, to see how close each is to stall.' : '');
   const box = $('#optList'), top = box.scrollTop;
   const trustShort = d => d.flag
     ? `<span class="badge flag" title="${escapeHtml((d.flags || []).map(k => CHECKS[k].badge).join(', ') || d.flag_reason)}">flagged</span>`
@@ -2607,44 +2730,117 @@ function renderOptList() {
     if (c.state === 'running' || c.state === 'converting') return `${Math.round(100 * cfdProgress(c).frac)}%`;
     return c.state && c.state !== 'cancelled' ? `<span class="sub">${c.state}</span>` : '';
   };
+  const marks = d => (ans.has(d.id) ? ` <span class="optmark" title="${escapeHtml(cap(ans.get(d.id)))}">◆</span>` : '') +
+    (inSet.has(geomKey(d)) ? ' <span class="optmark sw" title="In the Sweeps tab">↻</span>' : '');
+  const cols = ticks ? 5 : 4;
   box.innerHTML = !rows.length ? '' : `<table class="mini wide"><thead><tr>${ticks ? '<th class="nosort"></th>' : ''}
     <th class="l nosort">Design</th><th class="nosort">L/D</th><th class="l nosort">Trust</th><th class="nosort" title="L/D in CFD, where checked">CFD</th></tr></thead><tbody>` +
-    rows.map(d => {
-      const k = geomKey(d), cell = inSet.has(k) ? '<span class="sub" title="In the Sweeps tab">✓</span>'
-        : `<input type="checkbox" data-gk="${k}"${optSel.has(k) ? ' checked' : ''}>`;
-      return `<tr class="${optSel.has(k) ? 'picked' : ''}" data-id="${d.id}" title="#${d.id} ${escapeHtml(d.naca)}: click to select it">${ticks ? `<td>${cell}</td>` : ''}
-        <td class="l">${escapeHtml(d.naca)}</td><td>${d.ld.toFixed(1)}</td><td class="l">${trustShort(d)}</td><td>${cfdShort(d)}</td></tr>`;
-    }).join('') + '</tbody></table>';
+    rows.map((d, i) => {
+      const k = geomKey(d), sep = d.more && !(rows[i - 1] || {}).more
+        ? `<tr class="optsep"><td colspan="${cols}">The last run's other answers, lower L/D</td></tr>` : '';
+      return sep + `<tr class="${optSel.has(k) ? 'picked' : ''}" data-id="${d.id}" title="#${d.id} ${escapeHtml(d.naca)}: click to select it">` +
+        (ticks ? `<td><input type="checkbox" data-gk="${k}"${optSel.has(k) ? ' checked' : ''}></td>` : '') +
+        `<td class="l">${escapeHtml(d.naca)}${marks(d)}</td><td>${d.ld.toFixed(1)}</td><td class="l">${trustShort(d)}</td><td>${cfdShort(d)}</td></tr>`;
+    }).join('') + '</tbody></table>' +
+    (ans.size ? '<div class="sub" style="font-size:11.5px;margin-top:3px">◆ an answer of the last run (hover it for which)' +
+      (inSet.size ? '; ↻ in the Sweeps tab' : '') + '</div>' : inSet.size ? '<div class="sub" style="font-size:11.5px;margin-top:3px">↻ in the Sweeps tab</div>' : '');
   box.scrollTop = top;
   box.querySelectorAll('input[data-gk]').forEach(cb => {
     cb.onclick = ev => ev.stopPropagation();
     cb.onchange = () => {
       if (cb.checked) optSel.add(cb.dataset.gk); else optSel.delete(cb.dataset.gk);
       cb.closest('tr').classList.toggle('picked', cb.checked);
-      optSig = '';
+      optSig = ''; optCfdNote = '';
       optButtons(optRows(), new Set(sweepDesigns().map(s => s.key)));
+      setHTML($('#optCfdMsg'), '');
     };
   });
   box.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => select(+tr.dataset.id));
 }
+function cap(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
+// how long a batch of CFD checks takes where they run
+function cfdBatchText(ds) {
+  const jobs = onMacPro() ? Math.max(1, (S.cfd.run || {}).jobs || 1) : 1, mock = S.cfd.kind === 'mock';
+  const mins = ds.map(cfdMinutes).sort((a, b) => b - a), lanes = Array(Math.min(jobs, ds.length)).fill(0);
+  for (const m of mins) { lanes.sort((a, b) => a - b); lanes[0] += m; }     // the longest first, each to the least busy run
+  const total = Math.max(...lanes);
+  const when = total >= 60 ? `about ${+(total / 60).toFixed(total >= 600 ? 0 : 1)} h` : `about ${total} min`;
+  return mock ? 'mock runs, about half a minute each'
+    : `${when} for ${ds.length === 1 ? 'it' : `the ${ds.length}`}, ` + (onMacPro() ? `on the Mac Pro, ${jobs > 1 ? `${jobs} at a time` : 'one at a time'}`
+      : 'on this Mac, one at a time') + (S.cfd.kind === 'macpro' ? '' : ' (set in the CFD checks tab)') + (queuedCount() ? `, after the ${queuedCount()} already queued or running` : '');
+}
+function queuedCount() { return S.designs.filter(x => ['queued', 'running', 'converting'].includes(cfdOf(x).state)).length; }
 function optButtons(rows, inSet) {
   const room = ((S.sweep_limits || {}).max_designs || 8) - sweepDesigns().length;
-  $('#optSweep').disabled = !optSel.size || swOld() || optSel.size > room;
-  $('#optSweep').textContent = optSel.size ? `Sweep the selected (${optSel.size})` : 'Sweep the selected';
-  $('#optSweep').title = optSel.size > room ? `The sweeps hold 8 designs: ${Math.max(0, room)} more can be added` : 'Add the ticked designs to the Sweeps tab';
-  $('#optTop3').disabled = swOld() || !rows.some(d => !d.flag && !inSet.has(geomKey(d)));
+  const picked = optPicked(rows), toSweep = picked.filter(d => !inSet.has(geomKey(d)));
+  const canSweep = FULL() && !swOld(), canCfd = cfdHere();
+  $('#optSweep').hidden = !canSweep;
+  $('#optSweep').disabled = !toSweep.length || !canSweep || toSweep.length > room;
+  $('#optSweep').textContent = toSweep.length ? `Sweep the selected (${toSweep.length})` : 'Sweep the selected';
+  $('#optSweep').title = toSweep.length > room ? `The sweeps hold 8 designs: ${Math.max(0, room)} more can be added`
+    : picked.length && !toSweep.length ? 'The ticked designs are in the Sweeps tab already' : 'Add the ticked designs to the Sweeps tab';
+  const toCfd = picked.filter(d => !CFD_TAKEN.includes(cfdOf(d).state)), taken = picked.length - toCfd.length;
+  const b = $('#optCfd');
+  b.hidden = !canCfd;
+  b.disabled = !toCfd.length || optCfdBusy;
+  b.textContent = optCfdBusy ? 'Queuing…' : toCfd.length ? `Check the selected in CFD (${toCfd.length})` : 'Check the selected in CFD';
+  b.title = !picked.length ? 'Tick designs to queue them for a CFD check'
+    : !toCfd.length ? 'The ticked designs are checked or queued in CFD already'
+    : `Queue the ${toCfd.length === 1 ? 'ticked design' : `${toCfd.length} ticked designs`} for a CFD check: ${cfdBatchText(toCfd)}` +
+      (taken ? `. ${taken} of the ticked ${taken === 1 ? 'is' : 'are'} checked or queued already, so left out.` : '.');
+  $('#optTop3').disabled = !rows.some(d => !d.flag && !d.more);
+  const ans = optAnswers();
+  $('#optAns').hidden = !ans.size;
+  $('#optAns').disabled = !rows.some(d => ans.has(d.id));
+  $('#optAns').title = 'Tick the best trusted and best flagged designs of the last run and, after a global search, where each ' +
+    'climb ended: checking each in CFD tests the answer, and whether the models rank the candidates as CFD does';
+  $('#optNone').hidden = !picked.length;
+  $('#optTickRow').style.display = canSweep || canCfd ? '' : 'none';
 }
 $('#optTop3').onclick = () => {
-  const inSet = new Set(sweepDesigns().map(s => s.key));
-  optSel.clear();
-  optRows().filter(d => !d.flag && !inSet.has(geomKey(d))).slice(0, 3).forEach(d => optSel.add(geomKey(d)));
+  optSel.clear(); optCfdNote = '';
+  optRows().filter(d => !d.flag && !d.more).slice(0, 3).forEach(d => optSel.add(geomKey(d)));
   optSig = ''; renderOptList();
 };
+$('#optAns').onclick = () => {
+  const ans = optAnswers();
+  optSel.clear(); optCfdNote = '';
+  optRows().filter(d => ans.has(d.id)).forEach(d => optSel.add(geomKey(d)));
+  optSig = ''; renderOptList();
+};
+$('#optNone').onclick = () => { optSel.clear(); optCfdNote = ''; optSig = ''; renderOptList(); };
 $('#optSweep').onclick = async () => {
-  const picks = optRows().filter(d => optSel.has(geomKey(d))).map(d => ({ m: d.m, p: d.p, t: d.t }));
+  const inSet = new Set(sweepDesigns().map(s => s.key));
+  const picks = optPicked(optRows()).filter(d => !inSet.has(geomKey(d))).map(d => ({ m: d.m, p: d.p, t: d.t }));
   if (!picks.length) return;
   try { await api('/api/sweep/add', { designs: picks }); optSel.clear(); optSig = ''; setLTab('sweep'); }
   catch (e) { say(e.message); }
+};
+// queue the ticked designs for CFD one by one, in the list's order (highest L/D first), as the Designer tab's button does
+$('#optCfd').onclick = async () => {
+  const picks = optPicked(optRows()).filter(d => !CFD_TAKEN.includes(cfdOf(d).state));
+  if (!picks.length || optCfdBusy) return;
+  const when = cfdBatchText(picks);
+  optCfdBusy = true; optCfdNote = ''; renderOptList();
+  const queued = [], failed = [];
+  let stopped = 0;
+  for (let i = 0; i < picks.length; i++) {
+    const d = picks[i];
+    try { await api('/api/cfd/queue', { id: d.id }); queued.push(d); optSel.delete(geomKey(d)); }
+    catch (e) {
+      failed.push(`${d.naca}: ${e.message}`);
+      if (LIVE() && /full|already have|paused/i.test(e.message)) { stopped = picks.length - i - 1; break; }   // the web service's limits
+    }
+  }
+  optCfdBusy = false;
+  const names = ds => ds.map(d => escapeHtml(d.naca)).join(', ');
+  optCfdNote = (queued.length ? `Queued ${queued.length} for CFD: ${names(queued)}; ${escapeHtml(when)}. ` +
+      'Follow them in the <a href="#" id="optToCfd">CFD checks</a> tab; this list shows each one\'s progress, then its CFD L/D.' : '') +
+    (failed.length ? ` <span style="color:var(--flag)">Not queued: ${failed.map(escapeHtml).join('; ')}` +
+      (stopped ? `; ${stopped} more left out` : '') + '.</span>' : '');
+  optSig = ''; renderOptList();
+  const a = $('#optToCfd');
+  if (a) a.onclick = ev => { ev.preventDefault(); setTab('cfd'); };
 };
 
 // the sweeps tab: designs, settings, plan and progress
@@ -2987,11 +3183,18 @@ function renderStatus() {
   $('#bar').style.width = inBrowser ? `${(100 * (o.frac || 0)).toFixed(1)}%` : o.budget ? `${Math.min(100, 100 * o.evals / o.budget)}%` : '0';
   setHTML($('#optMsg'), !o.message ? '' : (inBrowser
     ? `<b>In your browser: ${escapeHtml(o.phase)}, ${Math.round(100 * (o.frac || 0))}%</b> (${Math.round(Date.now() / 1000 - o.started / 1000)} s so far, ${o.evals} design${o.evals === 1 ? '' : 's'}).<br>`
-    : o.running ? `${o.evals} of ${o.budget} new designs. ` : '') + escapeHtml(o.message));
+    : o.running ? `${o.evals} of ${o.budget} ${window.STATIC && o.mode === 'global' ? 'grid sections read' : 'new designs'}. ` : '') + escapeHtml(o.message));
   const times = S.designs.filter(d => !d.error && d.seconds && (b.kind !== 'static' || d.computed === 'browser')).slice(-8).map(d => d.seconds);
   const avg = times.length ? times.reduce((a, b) => a + b) / times.length : null;
+  // several at a time (global search): meshing and conversion run side by side, the models one design at a time
+  const par = $('#optMode').value === 'global' && b.kind !== 'static' ? Math.max(1, +$('#optPar').value || 1) : 1;
+  const parts = S.designs.filter(d => !d.error && d.predict_s != null && d.mesh_s > 0).slice(-8);
+  const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+  const gpu = parts.length ? mean(parts.map(d => d.predict_s)) : null, cpu = parts.length ? mean(parts.map(d => d.mesh_s + (d.convert_s || 0))) : null;
+  const per = !avg ? null : par > 1 && gpu != null ? Math.max((cpu + gpu) / par, gpu) : avg;
   $('#eta').textContent = !avg ? '' : b.kind === 'static' ? `in your browser, about ${avg.toFixed(0)} s per design here`
-    : `≈ ${Math.max(1, Math.round(avg * (+$('#budget').value) / 60))} min at ${avg.toFixed(0)} s per design`;
+    : `≈ ${Math.max(1, Math.round(per * (+$('#budget').value) / 60))} min at most, at ${(par > 1 && gpu != null ? cpu + gpu : avg).toFixed(0)} s per design` +
+      (par > 1 ? `, ${par} at a time` : '');
   if (!condTouched) { $('#re').value = (S.settings.re / 1e6).toFixed(2); $('#aoa').value = S.settings.aoa; }
 }
 // Keep where the page and its scrolling lists are: a refresh while a CFD run progresses must not move them
@@ -3014,14 +3217,19 @@ $('#evaluate').onclick = async () => {
 };
 let pendingSelect = null;
 $('#optMode').onchange = () => {
-  const g = $('#optMode').value === 'global', b = $('#budget');
-  if (g && +b.value < 60) b.value = 60;
-  if (!g && +b.value === 60) b.value = 30;
+  const g = $('#optMode').value === 'global', b = $('#budget'), gb = (S && S.global_search && S.global_search.budget) || 200;
+  if (g && +b.value < gb) b.value = gb;
+  if (!g && +b.value === gb) b.value = 30;
   $('#optBrowser').style.display = g ? 'none' : '';
+  $('#budgetRow').style.display = g && window.STATIC ? 'none' : '';   // the web version's grid climbs read saved answers
+  $('#parRow').style.display = g && !window.STATIC ? '' : 'none';
+  const gs = (S && S.global_search) || {};
+  if (gs.parallel_max) $('#optPar').max = gs.parallel_max;
+  if (g && !$('#optPar').dataset.touched && gs.parallel) $('#optPar').value = gs.parallel;
   if (S) { renderOptStart(); renderStatus(); }
 };
 $('#optimise').onclick = async () => {
-  try { await api('/api/optimise', { budget: +$('#budget').value, start: params(), mode: $('#optMode').value }); } catch (e) { say(e.message); }
+  try { await api('/api/optimise', { budget: +$('#budget').value, start: params(), mode: $('#optMode').value, parallel: +$('#optPar').value }); } catch (e) { say(e.message); }
 };
 $('#optBrowser').onclick = async () => {
   try { await api('/api/optimise', { budget: +$('#budget').value, live: true, start: params(), mode: 'local' }); } catch (e) { say(e.message); }

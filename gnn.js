@@ -695,7 +695,7 @@
   // outs[model][graph] = {forces, fields}, the network's normalised outputs; members[model] = its y/c stats.
   // Aggregates as surrogate_backend does (fields averaged over the graphs each node is in, forces over the
   // graphs, then the models) and runs the trust check of surrogate_backend._trust and designer._apply_trust.
-  function ensemble(G, graphs, outs, members, cal, Uin, nu) {
+  function ensemble(G, graphs, outs, members, cal, Uin, nu, te) {
     const n = G.n, nw = G.nWall, nm = members.length;
     const cnt = new Float64Array(n);
     graphs.forEach(idx => { for (let i = 0; i < idx.length; i++) cnt[idx[i]] += 1; });
@@ -761,6 +761,13 @@
       if (ratios[worst] > cal.threshold)
         flags.disagreement = `the models disagree ${near(ratios[worst], cal.threshold)} times as much as usual on ${r.disagreement_on} (flag above ${cal.threshold})`;
       // Stratford's leading-edge check no longer flags designs (le_risk is still reported)
+    }
+    // the trailing-edge check: the lift curve has bent over (designer._apply_trust)
+    if (te && te.lift_slope_rel != null && isFinite(te.lift_slope_rel)) {
+      r.lift_slope_rel = Math.round(te.lift_slope_rel * 1e4) / 1e4;
+      const thr = (cal && cal.te_slope) || 0.8;
+      if (r.lift_slope_rel < thr)
+        flags.te_separation = `trailing-edge separation likely: the lift curve has bent over (its slope is ${near(r.lift_slope_rel, thr)} × 2π per radian, flag below ${thr})`;
     }
     Object.assign(r, { flags: Object.keys(flags), flag_reasons: flags, flag: Object.keys(flags).length > 0,
                        flag_reason: Object.values(flags).join('; ') });

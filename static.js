@@ -270,46 +270,159 @@
   const fmtGrad = g => `${g[0] >= 0 ? '+' : '−'}${Math.abs(g[0]).toFixed(2)} per % camber, ${g[1] >= 0 ? '+' : '−'}${Math.abs(g[1]).toFixed(2)} per tenth of position, ` +
     `${g[2] >= 0 ? '+' : '−'}${Math.abs(g[2]).toFixed(2)} per % thickness`;
 
-  // The global search on the web version: the precomputed grid is itself a design over the whole range, so every one of
-  // its sections at this angle is read from the saved answers (an exhaustive search of the grid, exact at its spacing).
-  // The answers: the best trusted section and the best flagged one that beats it; the grid's best local maxima (a section
-  // no neighbour on the grid beats) show whether the landscape has one peak or several.
-  function globalGrid(o, a) {
-    const A = D.grid.axes, all = D.grid.designs.filter(d => d.aoa === a && d.ld != null && !d.error);
-    const idx = d => gridIndex(d), at = new Map(all.map(d => [idx(d).join(), d]));
-    const trusted = all.filter(d => !d.flag);
-    const maxima = trusted.filter(d => {
-      const [i, j, k] = idx(d);
-      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
-        const n = at.get([i + di, j + dj, k + dk].join());
-        if (n && n !== d && !n.flag && n.ld > d.ld) return false;
+  // The global search on the web version: 16 seeds spread over the precomputed grid, and a climb from each over the grid
+  // itself, read from the saved answers (no model runs, so the whole search takes seconds). Each step moves to the best of
+  // the neighbouring grid sections (one grid step in any of camber, position and thickness, diagonals included) that
+  // passes every check and beats the section it is at; a climb ends at a local optimum of the grid. A flagged seed first
+  // moves to its best neighbour that passes every check (no climb if none does). A climb that reaches a section on an
+  // earlier climb's path joins it: from there it would follow that climb (the steps are deterministic), so it ends where
+  // that climb ended. From the best end, the climb goes on past the trusted designs (flagged neighbours allowed, never
+  // outside the training ranges): candidates for a CFD check.
+  // Seeds: a Sobol sequence in 3 dimensions (Joe and Kuo's direction numbers) with a fixed random digital shift (the
+  // scramble, the same every run), mapped to grid indices; a section met twice is skipped, so the seeds are 16 sections.
+  const GLOBAL_SEEDS = 16;
+  function sobol3(n) {
+    const V = [[], [], []];
+    for (let k = 0; k < 32; k++) V[0][k] = (2 ** (31 - k)) >>> 0;
+    V[1][0] = 2 ** 31;
+    for (let k = 1; k < 32; k++) V[1][k] = (V[1][k - 1] ^ (V[1][k - 1] >>> 1)) >>> 0;                    // s = 1, a = 0
+    V[2][0] = 2 ** 31; V[2][1] = 3 * 2 ** 30;
+    for (let k = 2; k < 32; k++) V[2][k] = (V[2][k - 2] ^ (V[2][k - 2] >>> 2) ^ V[2][k - 1]) >>> 0;     // s = 2, a = 1
+    let seed = 0;
+    const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return (t ^ (t >>> 14)) >>> 0; };
+    const shift = [rnd(), rnd(), rnd()], out = [];
+    let x = [0, 0, 0];
+    for (let i = 0; i < n; i++) {
+      out.push(x.map((v, d) => ((v ^ shift[d]) >>> 0) / 4294967296));
+      let c = 0, m = i;
+      while (m & 1) { m >>= 1; c++; }
+      x = x.map((v, d) => (v ^ V[d][c]) >>> 0);
+    }
+    return out;
+  }
+  async function globalGrid(o, a) {
+    const A = D.grid.axes, axes = [A.m, A.p, A.t], t0 = Date.now();
+    const all = D.grid.designs.filter(d => d.aoa === a && d.ld != null && !d.error);
+    const trusted = d => d && !d.flag && d.ld != null && !d.error;
+    const read = new Set(), recAt = ix => { const r = gridAt(ix, a); if (r && r.ld != null && !r.error) { read.add(r.key); return r; } return null; };
+    o.budget = all.length;
+    // the seeds
+    const seeds = [], seen = new Set();
+    for (const u of sobol3(4 * GLOBAL_SEEDS)) {
+      const ix = u.map((v, k) => Math.min(axes[k].length - 1, Math.floor(v * axes[k].length)));
+      const r = recAt(ix);
+      if (!r || seen.has(r.key)) continue;
+      seen.add(r.key); seeds.push(r);
+      if (seeds.length === GLOBAL_SEEDS) break;
+    }
+    const table = r => { const [d] = addDesign(r, 'optimiser'); if (!o.tried_ids.includes(d.id)) o.tried_ids.push(d.id); return d; };
+    for (const [i, r] of seeds.entries()) {
+      const d = table(r);
+      o.seeds.push({ id: d.id, naca: d.naca, ld: Math.round(d.ld * 100) / 100, trusted: trusted(d), n: i + 1 });
+      o.evals = read.size;
+      o.message = `Global search over the grid: seed ${i + 1} of ${seeds.length}, ${d.naca}`;
+      bump(); await sleep(40);
+    }
+    // the best neighbour of a section that ok() accepts and that beats it (any L/D with beat false)
+    const neighbourBest = (r, ok, beat = true) => {
+      const [i, j, k] = gridIndex(r), js = A.m[i] === 0 ? axes[1].map((_, q) => q) : [j - 1, j, j + 1];
+      let best = null;
+      for (let di = -1; di <= 1; di++) for (const jj of js) for (let dk = -1; dk <= 1; dk++) {
+        const c = [i + di, jj, k + dk];
+        if (c.some((v, q) => v < 0 || v >= axes[q].length)) continue;
+        const n = recAt(c);
+        if (!n || n.key === r.key || !ok(n) || (beat && n.ld <= r.ld + 1e-9)) continue;
+        if (!best || n.ld > best.ld) best = n;
       }
-      return true;
-    }).sort((x, y) => y.ld - x.ld);
-    const max = list => list.reduce((b, d) => (!b || d.ld > b.ld ? d : b), null);
-    const btRec = max(trusted), bfRec = max(all.filter(d => d.flag && explorable(d) && (!btRec || d.ld > btRec.ld)));
-    for (const rec of [btRec, bfRec]) if (rec) { const [d] = addDesign(rec, 'optimiser'); o.tried_ids.push(d.id); }
+      return best;
+    };
+    const onPath = new Map();                     // design id -> the climb whose path holds it
+    const order = seeds.map((r, i) => i).sort((p, q) => (!trusted(seeds[p]) - !trusted(seeds[q])) || seeds[q].ld - seeds[p].ld);
+    for (const si of order) {
+      if (o.stop) break;
+      const r0 = seeds[si], d0 = table(r0), ci = o.climbs.length;
+      const c = { seed_id: d0.id, seed: d0.naca, seed_n: si + 1, path_ids: [d0.id], escape: null, status: 'running', joined: null,
+                  end_id: null, reached_id: null, steps: 0, group: null };
+      o.climbs.push(c); o.climb_now = ci; o.path_ids = c.path_ids; o.start_id = d0.id; o.escape = null;
+      let cur = r0, curD = d0;
+      const step = async r => { const d = table(r); c.path_ids.push(d.id); c.steps = c.path_ids.length - 1; cur = r; curD = d; o.evals = read.size;
+        o.message = `Global search over the grid: climb ${ci + 1} of ${seeds.length}, from seed ${si + 1} (${d0.naca}), now at ${d.naca}, L/D ${d.ld.toFixed(1)}`;
+        bump(); await sleep(90); };
+      if (!trusted(r0)) {
+        const e = neighbourBest(r0, trusted, false);
+        if (!e) { c.status = 'no trusted design near it'; bump(); continue; }
+        c.escape = o.escape = 'neighbour';
+        await step(e);
+      }
+      while (!onPath.has(curD.id)) {
+        const n = neighbourBest(cur, trusted);
+        if (!n || o.stop) break;
+        await step(n);
+      }
+      if (onPath.has(curD.id)) {
+        const j = onPath.get(curD.id);
+        Object.assign(c, { status: 'joined', joined: j, end_id: o.climbs[j].end_id, reached_id: curD.id });
+      } else {
+        Object.assign(c, { status: o.stop ? 'stopped' : 'converged', end_id: curD.id, reached_id: curD.id });
+      }
+      for (const id of c.escape ? c.path_ids.slice(1) : c.path_ids) if (!onPath.has(id)) onPath.set(id, ci);
+      bump();
+    }
+    o.climb_now = null;
+    const done = o.climbs.filter(c => c.end_id != null), byId = id => st.designs.find(d => d.id === id);
+    const ends = [...new Set(done.map(c => c.end_id))].sort((p, q) => byId(q).ld - byId(p).ld);
+    o.groups = ends.map(e => ({ end_id: e, naca: byId(e).naca, ld: Math.round(byId(e).ld * 100) / 100, n: 0, converged: false }));
+    const final = c => { while (c.status === 'joined') c = o.climbs[c.joined]; return c.status; };
+    for (const c of done) { c.group = ends.indexOf(c.end_id); o.groups[c.group].n += 1; o.groups[c.group].converged ||= final(c) === 'converged'; }
+    let tail = '';
+    if (o.groups.length) {
+      const winEnd = o.groups[0].end_id, wi = o.climbs.findIndex(c => c.reached_id === winEnd && c.status !== 'joined');
+      o.win_climb = wi; o.path_ids = [...o.climbs[wi].path_ids]; o.start_id = o.climbs[wi].seed_id; o.escape = o.climbs[wi].escape;
+      o.best_id = winEnd;
+      // past the trusted designs, from the best end
+      if (!o.stop) {
+        o.explore_at = o.path_ids.length;
+        const from = D.byKey.get(byId(winEnd)._src.key);
+        let cur = from;
+        for (;;) {
+          const n = neighbourBest(cur, explorable);
+          if (!n) break;
+          const d = table(n); o.path_ids.push(d.id); cur = n; o.evals = read.size;
+          o.message = `Global search over the grid: past the trusted designs, at ${d.naca}, L/D ${d.ld.toFixed(1)}`;
+          bump(); await sleep(90);
+        }
+        const reached = cur === from ? null : cur;
+        tail = reached ? ` Past the trusted designs the climb reached ${reached.naca}, L/D ${reached.ld.toFixed(1)}${reached.flag ? ' (flagged)' : ''}.`
+          : ' Past the trusted designs, no neighbouring section was better.';
+      }
+    }
     const [bt, bf] = answers(o);
-    o.path_ids = []; o.start_id = null;
-    o.starts = maxima.slice(0, 3).map(d => ({ start: '', naca: d.naca, ld: Math.round(d.ld * 100) / 100 }));
-    o.evals = all.length;
-    o.message = `Global search over the precomputed grid: all ${all.length} sections at α ${a}° (camber ${A.m[0]}–${A.m[A.m.length - 1]}%, ` +
-      `position ${A.p[0]}–${A.p[A.p.length - 1]}, thickness ${A.t[0]}–${A.t[A.t.length - 1]}%), read from the saved answers: an exhaustive ` +
-      `search of the grid, exact at its spacing. ${maxima.length} local maxima among the ${trusted.length} trusted sections` +
-      (maxima.length ? ` (${o.starts.map(x => `${x.naca}, L/D ${x.ld.toFixed(1)}`).join('; ')}${maxima.length > 3 ? '; …' : ''})` : '') +
-      `. ${answerText(bt, bf)}`;
+    const lost = o.climbs.filter(c => c.end_id == null).length, joined = done.filter(c => c.status === 'joined').length;
+    const nFl = o.seeds.filter(s => !s.trusted).length;
+    o.message = (o.stop ? 'Stopped. ' : '') + `Global search over the precomputed grid at α ${a}°: ${seeds.length} seeds (a Sobol sequence over the grid), ` +
+      `${nFl} of them flagged, and a climb from each over the grid, every step to the best neighbouring section that passes every check and beats it, ` +
+      `read from the saved answers. ` + (o.groups.length ? `They ended at ${o.groups.length} section${o.groups.length === 1 ? '' : 's'}: ` +
+      o.groups.map(g => `${g.naca} (L/D ${g.ld.toFixed(1)}): ${g.n} seed${g.n === 1 ? '' : 's'}`).join('; ') +
+      (joined ? ` (${joined} climb${joined === 1 ? '' : 's'} joined an earlier one on the way)` : '') + '.' : 'No climb reached a section that passes every check.') +
+      (lost ? ` ${lost} flagged seed${lost === 1 ? '' : 's'} had no neighbour passing every check.` : '') +
+      `${tail} ${answerText(bt, bf)} ${read.size} of the ${all.length} sections read, in ${mmss((Date.now() - t0) / 1000)}.`;
+    o.evals = read.size;
   }
 
   async function optimise(budget, live, from, mode = 'local') {
     const o = st.optimiser, a = st.settings.aoa;
     Object.assign(o, { running: true, evals: 0, budget, stop: false, message: 'Starting', start_id: null, best_id: null,
                        run: o.run + 1, live: !!live, frac: 0, started: Date.now(), reused: 0, finished: 0, phase: '', grad: null,
-                       path_ids: [], tried_ids: [], escape: null, mode, best_flagged_id: null, explore_at: null, starts: [] });
+                       path_ids: [], tried_ids: [], escape: null, mode, best_flagged_id: null, explore_at: null, starts: [],
+                       seeds: [], climbs: [], groups: [], win_climb: null, climb_now: null });
     bump();
     if (mode === 'global') {
-      try { globalGrid(o, a); } catch (e) { o.message = `The global search failed: ${e.message}`; }
+      st.status = { text: 'Optimiser: climbs over the precomputed grid', since: Date.now() / 1000, busy: true }; bump();
+      try { await globalGrid(o, a); } catch (e) { o.message = `The global search failed: ${e.message}`; }
       o.running = false;
-      st.status = { text: 'Optimiser finished (global search of the grid)', since: Date.now() / 1000, busy: false };
+      o.climb_now = null;
+      st.status = { text: 'Optimiser finished (global search over the grid)', since: Date.now() / 1000, busy: false };
       bump();
       return;
     }
@@ -568,12 +681,21 @@
       if (fired.has(k)) checks[k] = claim ? 'warranted' : 'false alarm';
       else if (claim && k !== 'range') checks[k] = 'missed';
     }
-    const verdict = d.flag ? (wrong || le ? 'warranted' : 'false alarm') : (wrong || le ? 'missed' : 'confirmed');
+    // the trailing-edge flag claims reversed flow on the upper surface behind 30 % of the chord (cfd.judge)
+    const rev = c.rev || {}, teRev = rev.rev_upper || 0, teX0 = rev.rev_upper_x0;
+    const teAny = teRev > 0 && teX0 != null && teX0 >= 0.3, teBig = teAny && teRev > 0.05;
+    if (c.rev) {
+      if (fired.has('te_separation')) checks.te_separation = teAny ? 'warranted' : 'false alarm';
+      else if (teBig && d.lift_slope_rel != null) checks.te_separation = 'missed';
+    }
+    const teHit = fired.has('te_separation') && teAny;
+    const verdict = d.flag ? (wrong || le || teHit ? 'warranted' : 'false alarm') : (wrong || le || teBig ? 'missed' : 'confirmed');
     const why = [];
     if (wrongCd) why.push(`drag off by ${errCd.toFixed(1)} counts (limit ${fmtG(limits.cd_counts)})`);
     if (wrongCl) why.push(`lift off by ${errCl.toFixed(3)} (limit ${fmtG(limits.cl)})`);
     if (le) why.push(`the CFD separates near the leading edge (${c.separation})`);
-    if (!why.length) why.push(`within the limits: drag off by ${errCd.toFixed(1)} counts, lift by ${errCl.toFixed(3)}, and no leading-edge separation in the CFD`);
+    if (teAny) why.push(`the CFD has reversed flow on the upper surface from ${Math.round(100 * teX0)} % of the chord, over ${(100 * teRev).toFixed(1)} % of it`);
+    if (!why.length) why.push(`within the limits: drag off by ${errCd.toFixed(1)} counts, lift by ${errCl.toFixed(3)}, and no separation in the CFD`);
     Object.assign(c, { ref_cl: refCl, ref_cd: refCd, ref_is_mean: useMean, err_cl: Math.round(errCl * 1e4) / 1e4,
                        err_cd_counts: Math.round(errCd * 100) / 100, wrong, checks, verdict, verdict_why: why.join('; ') });
   }
@@ -986,7 +1108,7 @@
   }
   // a design on the table takes this browser's answer in place of the saved one (they agree to rounding)
   const BROWSER_KEYS = ['cl', 'cd', 'cd_counts', 'ld', 'disagreement', 'disagreement_on', 'le_risk', 'le_risk_side', 'cp_min',
-                        'flags', 'flag_reasons', 'flag', 'flag_reason', 'spread_cl', 'spread_cd', 'spread_fields'];
+                        'flags', 'flag_reasons', 'flag', 'flag_reason', 'spread_cl', 'spread_cd', 'spread_fields', 'lift_slope_rel'];
   function markBrowser(d, res) {
     for (const k of BROWSER_KEYS) if (res[k] !== undefined) d[k] = res[k];
     d.computed = 'browser';
@@ -1034,11 +1156,15 @@
     onProgress(0, `Starting ${workers.length} worker${workers.length === 1 ? '' : 's'}`);
     await Promise.all(workers.map(w => w.ready));
     live();
-    const M = B.members, nPass = M.length * graphs.length;
-    const outs = M.map(() => []);
+    // the lift-curve slope for the trailing-edge check (surrogate_backend._lift_slope): each model's lift on the first
+    // graph with the inflow turned 1 degree down and up, the same mesh
+    const turned = cmd === 'grad' ? [] : [-1, 1].map(dd => ({ dd, X7: GNN.sectionInputs(G, Uin, rec.aoa + dd).X7 }));
+    const M = B.members, nPass = M.length * graphs.length + M.length * turned.length;
+    const outs = M.map(() => []), lift = { '-1': [], '1': [] };
     let done = 0;
     const partial = new Map();
-    const what = cmd === 'grad' ? 'Differentiating the 5 models on the 4 graphs' : 'Running the 5 models on the 4 graphs';
+    const what = cmd === 'grad' ? 'Differentiating the 5 models on the 4 graphs'
+      : 'Running the 5 models on the 4 graphs, and on one with the inflow turned ±1°';
     const tell = () => {
       let f = done;
       for (const v of partial.values()) f += v;
@@ -1046,7 +1172,10 @@
     };
     // one job per graph and model, graph by graph, so a worker mostly reuses the graph it just built
     const run = Date.now(), queue = [];
-    graphs.forEach((idx, gi) => M.forEach((_, mi) => queue.push({ idx, gi, mi, job: gi * M.length + mi })));
+    graphs.forEach((idx, gi) => M.forEach((_, mi) => queue.push({ X7, idx, gi, mi, key: `${run}/${gi}` })));
+    turned.forEach(({ dd, X7: Xt }) => M.forEach((_, mi) => queue.push({ X7: Xt, idx: graphs[0], gi: 0, mi, dd, key: `${run}/turned${dd}` })));
+    queue.forEach((q, j) => { q.job = j; });
+    const jobs = [...queue];
     await Promise.all(workers.map(w => new Promise((resolve, reject) => {
       const next = () => {
         const q = tk.aborted ? null : queue.shift();
@@ -1055,7 +1184,9 @@
           const m = e.data;
           if (m.cmd === 'progress') { partial.set(`${m.job}/${m.member}`, m.frac); tell(); }
           else if (m.cmd === 'result') {
-            outs[m.member][Math.floor(m.job / M.length)] = cmd === 'grad'
+            const q = jobs[m.job];
+            if (q.dd) lift[q.dd][q.mi] = m.forces[0] * M[q.mi].c_std[0] + M[q.mi].c_mean[0];
+            else outs[m.member][q.gi] = cmd === 'grad'
               ? { forces: m.forces, dforces: m.dforces } : { forces: m.forces, fields: m.fields };
             partial.delete(`${m.job}/${m.member}`);
             done += 1; tell();
@@ -1063,7 +1194,7 @@
           else if (m.cmd === 'error') reject(new Error(m.message));
         };
         w.onerror = ev => reject(new Error(ev.message || 'a worker stopped'));
-        w.postMessage({ cmd, job: q.job, graphKey: `${run}/${q.gi}`, runKey: run, X7, idx: q.idx, nWall: G.nWall,
+        w.postMessage({ cmd, job: q.job, graphKey: q.key, runKey: run, X7: q.X7, idx: q.idx, nWall: G.nWall,
                         members: [q.mi], m: rec.m, p: rec.p, t: rec.t });
       };
       next();
@@ -1072,7 +1203,9 @@
     const seconds = (performance.now() - t0) / 1000;
     if (cmd === 'grad') return { ...GNN.ensembleGrad(outs, M), seconds, workers: workers.length };
     // the ensemble and its trust check (gnn.js: surrogate_backend._trust, Stratford, designer._apply_trust)
-    const res = GNN.ensemble(G, graphs, outs, M, D.grid.calibration || {}, Uin, B.nu);
+    const avg = a => a.reduce((s, v) => s + v, 0) / a.length;
+    const te = { lift_slope_rel: (avg(lift['1']) - avg(lift['-1'])) / 2 / (2 * Math.PI * Math.PI / 180) };
+    const res = GNN.ensemble(G, graphs, outs, M, D.grid.calibration || {}, Uin, B.nu, te);
     return { ...res, threshold: (D.grid.calibration || {}).threshold, seconds, workers: workers.length, nodes: G.n,
              _extra: { cp_mean: res.cp_mean, cp_std_wall: res.cp_std_wall, mesh: G } };
   }
